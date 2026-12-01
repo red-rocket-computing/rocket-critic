@@ -188,6 +188,20 @@ def add_repo_cmd(ctx: Ctx, name: str, labels: tuple[str, ...], reviewers: tuple[
     click.echo(f"{what} {name} in {s.path}" + (f"; created {len(created)} directories" if created else ""))
 
 
+LIST_KEYS = tuple(k for k in EDITABLE_KEYS if k not in ("skip_drafts", "label_mode"))
+
+
+class ListItem(click.ParamType):
+    """``KEY=VALUE`` for one item of a list setting."""
+    name = "KEY=VALUE"
+
+    def convert(self, value, param, ctx):
+        key, sep, item = str(value).partition("=")
+        if not sep or not item.strip() or key not in LIST_KEYS:
+            self.fail(f"expected KEY=VALUE with KEY one of {', '.join(LIST_KEYS)}, got {value!r}", param, ctx)
+        return key, item
+
+
 @cli.command("edit-repo")
 @click.argument("name", metavar="OWNER/REPO")
 @click.option("--label", "labels", multiple=True, help="Review PRs with this label (repeatable; replaces the list).")
@@ -205,14 +219,21 @@ def add_repo_cmd(ctx: Ctx, name: str, labels: tuple[str, ...], reviewers: tuple[
               help="PR comment line that requests a review, e.g. /review (repeatable; replaces the list).")
 @click.option("--unset", "unset", multiple=True, type=click.Choice(EDITABLE_KEYS),
               help="Remove this setting from the entry, so its default applies (repeatable).")
+@click.option("--add", "adds", multiple=True, metavar="KEY=VALUE", type=ListItem(),
+              help="Add VALUE to a list setting (labels, reviewers, commands, ignore_authors, base_branches) "
+                   "unless it is already there (repeatable).")
+@click.option("--remove", "removes", multiple=True, metavar="KEY=VALUE", type=ListItem(),
+              help="Remove VALUE from a list setting (repeatable).")
 @pass_ctx
 def edit_repo_cmd(ctx: Ctx, name: str, labels: tuple[str, ...], reviewers: tuple[str, ...],
                   base_branches: tuple[str, ...], ignore_authors: tuple[str, ...], drafts: bool | None,
-                  label_mode: str | None, commands: tuple[str, ...], unset: tuple[str, ...]) -> None:
+                  label_mode: str | None, commands: tuple[str, ...], unset: tuple[str, ...],
+                  adds: tuple[tuple[str, str], ...], removes: tuple[tuple[str, str], ...]) -> None:
     """Change a watched repo's settings in the config file.
 
-    Each option replaces that setting of the repo's [[repos]] entry; the rest of the
-    file and its comments are kept. Edit the file for per-repo [claude]/[review]
+    Each option replaces that setting of the repo's [[repos]] entry (--add and
+    --remove change one item of a list instead); the rest of the file and its
+    comments are kept. Edit the file for per-repo [claude]/[review]
     overrides. A running watcher is asked to reload the config.
     """
     s = ctx.settings
@@ -225,6 +246,20 @@ def edit_repo_cmd(ctx: Ctx, name: str, labels: tuple[str, ...], reviewers: tuple
     if clash:
         raise click.UsageError(f"cannot both set and --unset {', '.join(clash)}")
     changes.update(dict.fromkeys(unset))
+    current = next((r for r in s.repos if r.name.lower() == name.lower()), None)
+    for key in sorted({k for k, _ in adds + removes}):
+        if key in changes:
+            raise click.UsageError(f"cannot combine --add/--remove with replacing or unsetting {key}")
+        if current is None:
+            raise click.ClickException(f"{name} is not in {s.path}")
+        items = list(getattr(current, key))
+        for k, v in removes:
+            if k == key:
+                items = [i for i in items if i != v]
+        for k, v in adds:
+            if k == key and v not in items:
+                items.append(v)
+        changes[key] = items
     if not changes:
         raise click.UsageError("nothing to change: give a setting to change or --unset")
     try:
