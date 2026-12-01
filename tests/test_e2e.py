@@ -1347,6 +1347,27 @@ def test_update_restarts_the_service(upd, svc, tmp_path, monkeypatch):
         child.wait(timeout=30)
 
 
+# -- edit-repo ------------------------------------------------------------------------
+
+def test_edit_repo(env):
+    assert env.run("add-repo", "o/two", "--no-check", "--label", "x").exit_code == 0
+    res = env.run("edit-repo", "O/Two", "--label", "a", "--label", "b", "--drafts", "--unset", "reviewers",
+                  "--base", "main", "--unset", "commands")
+    assert res.exit_code == 0, res.output
+    two = load(env.config).repo("o/two")
+    assert (two.labels, two.skip_drafts, two.base_branches) == (["a", "b"], False, ["main"])
+    assert load(env.config).repo("o/r").labels == []
+    text = env.config.read_text()
+    assert "# only PRs with one of these labels" in text and "# empty = any base branch" in text
+    assert "reviewers =" not in text.split('name = "o/two"')[1]
+
+    res = env.run("edit-repo", "o/two", "--label", "a", "--label", "b")
+    assert res.exit_code == 0 and "unchanged" in res.output
+    assert env.run("edit-repo", "o/nope", "--label", "a").exit_code != 0
+    assert env.run("edit-repo", "o/two").exit_code != 0
+    assert env.run("edit-repo", "o/two", "--label", "a", "--unset", "labels").exit_code != 0
+
+
 # -- remove-repo --------------------------------------------------------------------
 
 def test_remove_repo_with_purge(env):
