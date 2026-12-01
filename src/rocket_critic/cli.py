@@ -28,6 +28,7 @@ from .config import (
     add_repo,
     config_path,
     load,
+    remove_repo,
     repo_block,
     sample_config,
 )
@@ -183,6 +184,60 @@ def add_repo_cmd(ctx: Ctx, name: str, labels: tuple[str, ...], reviewers: tuple[
     created = Workspace(s.workdir).ensure_layout([name])
     what = "replaced the owner/repo placeholder with" if replaced else "added"
     click.echo(f"{what} {name} in {s.path}" + (f"; created {len(created)} directories" if created else ""))
+
+
+@cli.command("remove-repo")
+@click.argument("name", metavar="OWNER/REPO")
+@click.option("--purge", is_flag=True,
+              help="Also delete its clone, PR checkouts and review outputs, and forget its review history.")
+@click.option("--force", is_flag=True, help="Remove it even if it is the only repo.")
+@pass_ctx
+def remove_repo_cmd(ctx: Ctx, name: str, purge: bool, force: bool) -> None:
+    """Stop watching a repo: remove it from the config file.
+
+    Removes its [[repos]] entry and per-repo [repos.*] tables, keeping the rest of
+    the file and its comments, and asks a running watcher to reload the config.
+    """
+    s = ctx.settings
+    configured = next((r.name for r in s.repos if r.name.lower() == name.lower()), name)
+    pid = running_pid(s.workdir)
+    watcher = pid if pid and pid > 0 else None
+    if purge and watcher and State(s.workdir / "state.db").running(configured):
+        raise click.ClickException(f"a review of {configured} is in progress; run this again when it has "
+                                   "finished, or without --purge")
+    try:
+        removed = remove_repo(s.path, name, allow_empty=force)
+    except ConfigError as exc:
+        raise click.ClickException(str(exc)) from None
+    click.echo(f"removed {removed} from {s.path}")
+
+    if watcher:
+        daemon.reload(s.workdir)
+        last = len(s.repos) == 1
+        click.echo(f"asked the watcher (pid {watcher}) to reload the config" + (
+            "; it was the last repo, so the watcher keeps its current config: stop it with `rocket-critic "
+            "stop` (or `rocket-critic service remove`)" if last else ""))
+        args = updater.process_args(watcher) or []
+        pinned = any(a == "--repo" and b.lower() == removed.lower() for a, b in zip(args, args[1:]))
+        if pinned:
+            click.echo(f"note: the watcher was started with `--repo {removed}`, which overrides the config; "
+                       "restart it without that option (for the service: `rocket-critic service install` "
+                       "without --repo)")
+
+    if purge:
+        ws = Workspace(s.workdir)
+        gone = []
+        for path in (ws.bare_path(removed), s.workdir / "prs" / removed, s.workdir / "runs" / removed):
+            if path.exists():
+                shutil.rmtree(path)
+                gone.append(path)
+            try:
+                path.parent.rmdir()  # the owner's directory, once empty
+            except OSError:
+                pass
+        forgotten = State(s.workdir / "state.db").forget(removed)
+        click.echo(f"deleted {len(gone)} director{'y' if len(gone) == 1 else 'ies'} and {forgotten} review "
+                   f"record(s) for {removed}")
 
 
 _TOKEN_KINDS = {

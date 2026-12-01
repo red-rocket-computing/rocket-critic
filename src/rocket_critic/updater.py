@@ -159,6 +159,14 @@ def install(wheel: Path, reinstall: bool = False) -> None:
         raise UpdateError(f"could not run {cmd[0]}") from None
 
 
+def process_args(pid: int) -> list[str] | None:
+    """The command line of process ``pid`` (from /proc), or None if it can't be read."""
+    try:
+        return [a for a in Path(f"/proc/{pid}/cmdline").read_bytes().decode(errors="replace").split("\0") if a]
+    except OSError:
+        return None
+
+
 def started_by_start(pid: int) -> list[str] | None:
     """The rocket-critic arguments of watcher ``pid`` if `rocket-critic start` launched it, else None.
 
@@ -166,11 +174,12 @@ def started_by_start(pid: int) -> list[str] | None:
     environment. Anything else (a systemd unit, a terminal, or a watcher started by a version
     before `update` existed) is left alone, to be restarted the way it was started.
     """
+    args = process_args(pid)
     try:
-        args = [a for a in Path(f"/proc/{pid}/cmdline").read_bytes().decode(errors="replace").split("\0") if a]
         environ = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
     except OSError:
         return None
-    if f"{DAEMON_ENV}=1".encode() not in environ or "-m" not in args or "rocket_critic" not in args:
+    if args is None or f"{DAEMON_ENV}=1".encode() not in environ or "-m" not in args \
+            or "rocket_critic" not in args:
         return None
     return args[args.index("rocket_critic") + 1:]
