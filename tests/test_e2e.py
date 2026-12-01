@@ -1368,6 +1368,25 @@ def test_edit_repo(env):
     assert env.run("edit-repo", "o/two", "--label", "a", "--unset", "labels").exit_code != 0
 
 
+def test_edit_repo_add_and_remove_list_items(env):
+    assert env.run("add-repo", "o/two", "--no-check", "--label", "x", "--label", "y").exit_code == 0
+    res = env.run("edit-repo", "o/two", "--add", "labels=z", "--add", "labels=x", "--remove", "labels=y",
+                  "--add", "commands=/review")
+    assert res.exit_code == 0, res.output
+    two = load(env.config).repo("o/two")
+    assert (two.labels, two.commands) == (["x", "z"], ["/review"])
+    assert "# only PRs with one of these labels" in env.config.read_text()
+    assert env.run("edit-repo", "o/two", "--remove", "labels=x", "--remove", "labels=z").exit_code == 0
+    assert load(env.config).repo("o/two").labels == []
+    res = env.run("edit-repo", "o/two", "--add", "labels=x", "--remove", "labels=nope")
+    assert res.exit_code == 0 and load(env.config).repo("o/two").labels == ["x"]
+    assert "unchanged" in env.run("edit-repo", "o/two", "--add", "labels=x").output
+    for bad in (("--add", "labels"), ("--add", "label_mode=request"), ("--add", "labels="),
+                ("--add", "labels=a", "--label", "b"), ("--remove", "labels=a", "--unset", "labels")):
+        assert env.run("edit-repo", "o/two", *bad).exit_code != 0, bad
+    assert load(env.config).repo("o/two").labels == ["x"]
+
+
 # -- remove-repo --------------------------------------------------------------------
 
 def test_remove_repo_with_purge(env):
