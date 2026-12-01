@@ -522,5 +522,57 @@ def add_repo(path: Path, block: str) -> bool:
     return span is not None
 
 
+# A table header at the start of a line: [name] or [[name]].
+_HEADER_RE = re.compile(r"^\[\[?\s*([^\[\]]+?)\s*\]\]?\s*(?:#.*)?$")
+
+
+def remove_repo(path: Path, name: str, allow_empty: bool = False) -> str:
+    """Remove repo ``name``'s ``[[repos]]`` entry and its ``[repos.*]`` tables from the config
+    file at ``path``, keeping the rest of the file (comments included).
+
+    Comment lines just before the next table stay, since they usually describe it. The
+    result is checked to differ only by that repo before the file is (atomically)
+    rewritten. Returns the repo's name as configured.
+    """
+    text = path.read_text()
+    current = parse(tomllib.loads(text))
+    index = next((i for i, r in enumerate(current.repos) if r.name.lower() == name.lower()), None)
+    if index is None:
+        raise ConfigError(f"{name} is not in {path}")
+    removed = current.repos[index].name
+    if len(current.repos) == 1 and not allow_empty:
+        raise ConfigError(f"{removed} is the only repo in {path}; a watcher needs at least one (use --force to "
+                          "remove it anyway)")
+
+    lines = text.splitlines(keepends=True)
+    starts = [i for i, line in enumerate(lines) if _is_header(line, "[[repos]]")]
+    if len(starts) != len(current.repos):
+        raise ConfigError(f"could not find {removed}'s [[repos]] entry in {path}; remove it by hand")
+    start = starts[index]
+    end = next((i for i in range(start + 1, len(lines))
+                if _HEADER_RE.match(lines[i]) and not _is_header(lines[i], "[repos.")), len(lines))
+    while end - 1 > start and (not lines[end - 1].strip() or lines[end - 1].lstrip().startswith("#")):
+        end -= 1
+    new_text = re.sub(r"\n{3,}", "\n\n", "".join(lines[:start] + lines[end:]))
+
+    try:
+        new = parse(tomllib.loads(new_text))
+    except (ConfigError, tomllib.TOMLDecodeError) as exc:
+        raise ConfigError(f"removing {removed} would make {path} invalid ({exc}); remove it by hand") from None
+    expected = current.repos[:index] + current.repos[index + 1:]
+    if (new.repos != expected or new.claude != current.claude or new.review != current.review
+            or new.github_app != current.github_app):
+        raise ConfigError(f"could not remove {removed} from {path} cleanly; remove it by hand")
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(new_text)
+    tmp.replace(path)
+    return removed
+
+
+def _is_header(line: str, prefix: str) -> bool:
+    """Whether ``line`` is a table header starting with ``prefix`` (spaces inside brackets ignored)."""
+    return bool(_HEADER_RE.match(line)) and re.sub(r"\s+", "", line).startswith(prefix)
+
+
 def _toml_str(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'

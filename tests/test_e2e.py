@@ -1342,3 +1342,48 @@ def test_update_restarts_the_service(upd, svc, tmp_path, monkeypatch):
     finally:
         child.terminate()
         child.wait(timeout=30)
+
+
+# -- remove-repo --------------------------------------------------------------------
+
+def test_remove_repo_with_purge(env):
+    assert env.run("review", "o/r#1").exit_code == 0  # a clone, run outputs and state for o/r
+    assert env.run("add-repo", "o/two", "--no-check").exit_code == 0
+    st = env.state()
+    assert st.recent("o/r")
+    for d in ("repos/o/r.git", "runs/o/r"):
+        assert (env.workdir / d).exists()
+
+    res = env.run("remove-repo", "o/r", "--purge")
+    assert res.exit_code == 0, res.output
+    assert "removed o/r from" in res.output and "review record(s) for o/r" in res.output
+    assert [r.name for r in load(env.config).repos] == ["o/two"]
+    for d in ("repos/o/r.git", "prs/o/r", "runs/o/r"):
+        assert not (env.workdir / d).exists()
+    assert (env.workdir / "prs" / "o" / "two").exists()  # o/two keeps its directories
+    assert env.state().recent("o/r") == []
+
+    res = env.run("remove-repo", "o/two")
+    assert res.exit_code != 0 and "only repo" in res.output
+    assert env.run("remove-repo", "o/two", "--force").exit_code == 0
+    assert load(env.config).repos == []
+
+
+def test_remove_repo_reloads_a_running_watcher(daemon_env):
+    from rocket_critic.poller import running_pid
+
+    env = daemon_env
+    assert env.run("add-repo", "o/two", "--no-check").exit_code == 0
+    assert env.run("start", "--interval", "10s").exit_code == 0
+    pid = running_pid(env.workdir)
+    wait_for(lambda: len(env.calls()) == 1, what="first review")
+
+    env.state().start("o/r", 9, "f" * 40)  # pretend a review of o/r is running
+    res = env.run("remove-repo", "o/r", "--purge")
+    assert res.exit_code != 0 and "review of o/r is in progress" in res.output
+    assert "o/r" in [r.name for r in load(env.config).repos]  # nothing changed
+
+    res = env.run("remove-repo", "o/r")
+    assert res.exit_code == 0 and f"asked the watcher (pid {pid}) to reload" in res.output
+    log = env.workdir / "rocket-critic.log"
+    wait_for(lambda: "removed o/r" in log.read_text(), what="config reload")

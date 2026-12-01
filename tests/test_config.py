@@ -218,3 +218,54 @@ def test_posting_and_guidelines(tmp_path):
     cfg.write_text('workdir = "w"\n[review]\nguidelines = "rules.md"\n[[repos]]\nname = "o/r"\n')
     s = load(cfg)
     assert s.review.guidelines == str(tmp_path / "rules.md") == s.repos[0].review.guidelines
+
+
+def test_remove_repo_keeps_the_rest_of_the_file(tmp_path):
+    import tomllib
+
+    from rocket_critic.config import ConfigError, add_repo, load, remove_repo, repo_block, sample_config
+
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(sample_config(workdir="w", repos=["o/one"]))
+    add_repo(cfg, repo_block("o/two", labels=["review"]))
+    add_repo(cfg, repo_block("o/three"))
+    # Per-repo tables under o/two, as a user would add them.
+    text = cfg.read_text()
+    two_end = text.index("[[repos]]", text.index('name = "o/two"'))
+    text = (text[:two_end] + '[repos.review]\nmax_findings = "37"\n[repos.claude.env]\nFOO = "bar"\n\n'
+            + "# about o/three\n" + text[two_end:])
+    cfg.write_text(text)
+    before = load(cfg)
+
+    assert remove_repo(cfg, "O/Two") == "o/two"  # case-insensitive, returns the configured name
+    after_text = cfg.read_text()
+    after = load(cfg)
+    assert [r.name for r in after.repos] == ["o/one", "o/three"]
+    assert after.repos == [before.repos[0], before.repos[2]]
+    assert "\"37\"" not in after_text and "FOO" not in after_text
+    assert "# about o/three" in after_text  # comments before the next entry stay
+    assert "# Per-repo overrides of [claude] / [review]:" in after_text
+    assert after_text.startswith("# rocket-critic configuration")
+    assert "\n\n\n" not in after_text
+    tomllib.loads(after_text)
+
+    assert remove_repo(cfg, "o/three") == "o/three"
+    assert [r.name for r in load(cfg).repos] == ["o/one"]
+    with pytest.raises(ConfigError, match="only repo"):
+        remove_repo(cfg, "o/one")
+    with pytest.raises(ConfigError, match="o/nope is not in"):
+        remove_repo(cfg, "o/nope")
+    assert remove_repo(cfg, "o/one", allow_empty=True) == "o/one"
+    assert load(cfg).repos == [] and "[review]" in cfg.read_text()
+
+
+def test_remove_repo_refuses_what_it_cannot_cut_cleanly(tmp_path):
+    from rocket_critic.config import ConfigError, remove_repo
+
+    cfg = tmp_path / "config.toml"
+    # Repos written as an inline array: no [[repos]] headers to cut at.
+    cfg.write_text('repos = [{name = "o/a"}, {name = "o/b"}]\n')
+    before = cfg.read_text()
+    with pytest.raises(ConfigError, match="remove it by hand"):
+        remove_repo(cfg, "o/a")
+    assert cfg.read_text() == before

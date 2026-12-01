@@ -217,6 +217,19 @@ class State:
             self.db.execute("INSERT OR IGNORE INTO handled_comments (repo, comment_id) VALUES (?, ?)",
                             (repo, comment_id))
 
+    def running(self, repo: str) -> bool:
+        """Whether a review of ``repo`` is marked as in progress."""
+        return self.db.execute("SELECT 1 FROM reviews WHERE repo = ? AND status = ? LIMIT 1",
+                               (repo, RUNNING)).fetchone() is not None
+
+    def forget(self, repo: str) -> int:
+        """Delete everything recorded for ``repo``; returns the number of review records removed."""
+        with self.db:
+            count = self.db.execute("DELETE FROM reviews WHERE repo = ?", (repo,)).rowcount
+            self.db.execute("DELETE FROM comment_watch WHERE repo = ?", (repo,))
+            self.db.execute("DELETE FROM handled_comments WHERE repo = ?", (repo,))
+        return count
+
     def reset_running(self) -> int:
         """Mark runs left 'running' by a crashed process as failed.
 
