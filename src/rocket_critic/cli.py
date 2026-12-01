@@ -308,6 +308,11 @@ def doctor(ctx: Ctx) -> None:
     click.echo(f"config: {s.path.resolve()}\nworkdir: {s.workdir}\nrepos: {', '.join(r.name for r in s.repos) or '(none)'}")
     for tool in ("git", "gh"):
         report(shutil.which(tool) is not None, f"{tool} on PATH", shutil.which(tool) or "not found")
+    try:
+        release_repo, release_source = updater.release_repo()
+        click.echo(f"release repository (for `update`): {release_repo} ({release_source})")
+    except updater.UpdateError as exc:
+        report(False, "release repository", str(exc))
 
     gh = GitHub()
     gh_login = gh.whoami()
@@ -503,10 +508,12 @@ def reload(ctx: Ctx) -> None:
 @click.option("--version", "wanted", metavar="X.Y.Z", help="Install this release instead of the latest (may be older).")
 @click.option("--force", is_flag=True, help="Reinstall even if this version is already installed.")
 @click.option("--restart", is_flag=True, help="Restart the background watcher afterwards, so it runs the new version.")
-@click.option("--repo", default=updater.RELEASE_REPO, show_default=True, envvar="ROCKET_CRITIC_RELEASE_REPO",
-              help="Repository to take releases from. Env: ROCKET_CRITIC_RELEASE_REPO.")
+@click.option("--repo", metavar="OWNER/REPO",
+              help="Take releases from this repository, and remember it for this install (`default` forgets "
+                   "it). Otherwise: $ROCKET_CRITIC_RELEASE_REPO, the remembered one, the repository this build "
+                   f"came from, or {updater.DEFAULT_REPO}.")
 @pass_ctx
-def update(ctx: Ctx, check: bool, wanted: str | None, force: bool, restart: bool, repo: str) -> None:
+def update(ctx: Ctx, check: bool, wanted: str | None, force: bool, restart: bool, repo: str | None) -> None:
     """Update rocket-critic to the latest GitHub release.
 
     Releases are found and downloaded with your gh login, so this works for a
@@ -515,13 +522,25 @@ def update(ctx: Ctx, check: bool, wanted: str | None, force: bool, restart: bool
     pipx for a pipx install).
     """
     try:
-        release = updater.find_release(repo, wanted)
+        if repo is not None and repo.strip().lower() == "default":
+            updater.record_repo(None)
+            click.echo("forgot the release repository recorded for this install")
+            repo = None
+        name, source, moved_from = updater.resolve_repo(repo)
+        if moved_from:
+            click.echo(f"release repository moved: {moved_from} -> {name} (recorded for this install)")
+        if repo is not None and updater.recorded_repo() != name:
+            updater.record_repo(name)
+            source = f"--repo, now recorded for this install in {updater.installs_file()}"
+        release = updater.find_release(name, wanted)
     except updater.UpdateError as exc:
         raise click.ClickException(str(exc)) from None
+    repo = name
     current = __version__
     newer = updater.version_key(release.version) > updater.version_key(current)
     same = updater.version_key(release.version) == updater.version_key(current)
     if check:
+        click.echo(f"release repository: {repo} ({source})")
         if newer:
             click.echo(f"rocket-critic {release.version} is available (installed: {current}); "
                        "run `rocket-critic update`")

@@ -20,9 +20,13 @@ from dataclasses import dataclass
 from importlib import metadata
 from pathlib import Path
 
-from . import proc
+from . import _build, proc
+from .config import user_config_path
 
-RELEASE_REPO = "red-rocket-computing/rocket-critic"
+DEFAULT_REPO = "red-rocket-computing/rocket-critic"
+RELEASE_REPO = DEFAULT_REPO  # kept for older callers
+REPO_ENV = "ROCKET_CRITIC_RELEASE_REPO"
+_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 DAEMON_ENV = "ROCKET_CRITIC_DAEMON"  # see daemon.start
 DIST_NAME = "rocket-critic"
 SUMS = "SHA256SUMS"
@@ -42,6 +46,101 @@ class Release:
     @property
     def has_sums(self) -> bool:
         return SUMS in self.assets
+
+
+# -- which repository releases come from ------------------------------------------
+
+def installs_file() -> Path:
+    """Where `update` records each install's release repository (keyed by environment)."""
+    return user_config_path().parent / "installs.json"
+
+
+def _install_key() -> str:
+    # The environment rocket-critic runs from. A pipx or venv path survives reinstalls,
+    # and two installs from different forks keep separate records.
+    return str(Path(sys.prefix).absolute())
+
+
+def _read_installs() -> dict:
+    try:
+        data = json.loads(installs_file().read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def recorded_repo() -> str | None:
+    entry = _read_installs().get(_install_key())
+    repo = entry.get("release_repo") if isinstance(entry, dict) else None
+    return repo if isinstance(repo, str) and _REPO_RE.match(repo) else None
+
+
+def record_repo(repo: str | None) -> None:
+    """Remember ``repo`` as this install's release repository (None forgets it)."""
+    data = _read_installs()
+    key = _install_key()
+    if repo is None:
+        if key not in data:
+            return
+        data.pop(key)
+    else:
+        data[key] = {"release_repo": repo}
+    path = installs_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
+    tmp.replace(path)
+
+
+def check_repo(repo: str) -> str:
+    repo = repo.strip().removeprefix("https://github.com/").removesuffix(".git").strip("/")
+    if not _REPO_RE.match(repo):
+        raise UpdateError(f"release repository must look like OWNER/REPO, got {repo!r}")
+    return repo
+
+
+def release_repo(option: str | None = None) -> tuple[str, str]:
+    """The repository to take releases from, and where that choice came from:
+    --repo, then $ROCKET_CRITIC_RELEASE_REPO, then the one recorded for this install,
+    then the one this build came from, then the default."""
+    if option:
+        return check_repo(option), "--repo"
+    env = os.environ.get(REPO_ENV, "").strip()
+    if env:
+        return check_repo(env), f"${REPO_ENV}"
+    recorded = recorded_repo()
+    if recorded:
+        return recorded, f"recorded for this install in {installs_file()}"
+    if _build.RELEASE_REPO and _REPO_RE.match(_build.RELEASE_REPO):
+        return _build.RELEASE_REPO, "the repository this build came from"
+    return DEFAULT_REPO, "default"
+
+
+def current_name(repo: str, gh: str = "gh") -> str:
+    """The repository's current OWNER/NAME on GitHub (it differs after a rename or transfer,
+    which GitHub redirects for a while)."""
+    try:
+        data = json.loads(proc.run([gh, "api", f"repos/{repo}"], timeout=60).stdout)
+    except proc.CommandError as exc:
+        if "404" in str(exc) or "Not Found" in str(exc):
+            raise UpdateError(f"release repository {repo} was not found (or your gh login can't see it); "
+                              "choose another with `rocket-critic update --repo OWNER/REPO`") from None
+        raise UpdateError(f"could not look up {repo}: {exc}") from None
+    except FileNotFoundError:
+        raise UpdateError(f"{gh} is not installed; it is needed to find and download releases") from None
+    name = data.get("full_name") if isinstance(data, dict) else None
+    return name if isinstance(name, str) and _REPO_RE.match(name) else repo
+
+
+def resolve_repo(option: str | None = None, gh: str = "gh") -> tuple[str, str, str | None]:
+    """``(repo, source, moved_from)``: like :func:`release_repo`, after following a rename or
+    transfer. A move is recorded for this install, so later runs use the new name directly."""
+    repo, source = release_repo(option)
+    now = current_name(repo, gh)
+    if now.lower() == repo.lower():
+        return repo, source, None
+    record_repo(now)
+    return now, f"recorded for this install in {installs_file()} (moved from {repo})", repo
 
 
 def tag_version(tag: str) -> str:

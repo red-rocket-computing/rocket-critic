@@ -58,6 +58,22 @@ says how to restart it. So is one that a version without
 `--version X.Y.Z` installs a specific release, which can be older than the current one. `--force` reinstalls
 the current version. `update` won't replace a source checkout (`pip install -e`); use `git pull` there.
 
+**Where releases come from.** `update` takes releases from the first of these that is set:
+
+1. `--repo OWNER/REPO`. It is remembered for this install, so later runs don't need it; `--repo default`
+   forgets it.
+2. `$ROCKET_CRITIC_RELEASE_REPO`, for one run or one shell. It is not remembered.
+3. The repository remembered for this install, in `~/.config/rocket-critic/installs.json` (one entry per
+   environment, so pipx installs from different forks don't mix).
+4. The repository whose release workflow built the installed package. A fork's own releases therefore
+   update from the fork without any setting.
+5. `red-rocket-computing/rocket-critic`.
+
+`update` asks GitHub for the repository's current name first. If it was renamed or transferred, `update`
+says so (`release repository moved: old -> new`), uses the new name and remembers it. It never keeps
+using an old name that might later belong to someone else. `update --check` and `doctor` show which
+repository is used and why.
+
 ## Quick start
 
 ```sh
@@ -96,7 +112,7 @@ By default, reviews post as your own GitHub account. To post as a bot such as `r
 | `status [--repo o/r] [-n N]` | Whether the watcher is running (and its PID), then recent reviews from the state database. |
 | `clean` | Remove leftover PR worktrees. |
 | `service install [--linger] [--repo o/r ...] [-i DURATION] [--name NAME] [--no-start] [--force]` | Write, enable and start a systemd user service that runs `watch` for the current config and workdir ([details](#as-a-systemd-service)). `service status` shows it, and `service remove` stops and deletes it. |
-| `update [--check] [--restart] [--version X.Y.Z] [--force]` | Update rocket-critic to the latest GitHub release, found and downloaded with `gh` and checked against its `SHA256SUMS` ([details](#updating)). `--restart` restarts the background watcher afterwards. |
+| `update [--check] [--restart] [--version X.Y.Z] [--force] [--repo OWNER/REPO\|default]` | Update rocket-critic to the latest GitHub release, found and downloaded with `gh` and checked against its `SHA256SUMS` ([details](#updating)). `--restart` restarts the background watcher afterwards. |
 
 Global options:
 
