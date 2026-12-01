@@ -26,13 +26,13 @@ poll (gh api …/pulls) → filter → git worktree at PR head → claude -p "/c
 The newest release, always from the same link:
 
 ```sh
-pipx install https://github.com/sgstreet/rocket-critic/releases/latest/download/rocket-critic.tar.gz
+pipx install https://github.com/red-rocket-computing/rocket-critic/releases/latest/download/rocket-critic.tar.gz
 ```
 
 If the repository is private, download the archive with your `gh` login first:
 
 ```sh
-gh release download -R sgstreet/rocket-critic -p rocket-critic.tar.gz -D /tmp/rc --clobber
+gh release download -R red-rocket-computing/rocket-critic -p rocket-critic.tar.gz -D /tmp/rc --clobber
 pipx install --force /tmp/rc/rocket-critic.tar.gz
 ```
 
@@ -718,13 +718,13 @@ Other ways to run the workflow by hand:
   it. Use this to add the files to a release that has none;
 - with **tag** empty, it checks, tests and builds the selected branch without publishing anything.
 
-`https://github.com/sgstreet/rocket-critic/releases/latest/download/rocket-critic.tar.gz` always points at
+`https://github.com/red-rocket-computing/rocket-critic/releases/latest/download/rocket-critic.tar.gz` always points at
 the newest release; GitHub's "latest" skips drafts and pre-releases. The copy has no version in its name
 because a link to a fixed name is what makes it stable. Only the source archive can do this: pip rejects
 a wheel whose file name has no version. To install a specific release:
 
 ```sh
-pipx install https://github.com/sgstreet/rocket-critic/releases/download/v0.3.0/rocket_critic-0.3.0-py3-none-any.whl
+pipx install https://github.com/red-rocket-computing/rocket-critic/releases/download/v0.3.0/rocket_critic-0.3.0-py3-none-any.whl
 ```
 
 ## License

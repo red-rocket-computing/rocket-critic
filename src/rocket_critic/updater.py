@@ -22,7 +22,7 @@ from pathlib import Path
 
 from . import proc
 
-RELEASE_REPO = "sgstreet/rocket-critic"
+RELEASE_REPO = "red-rocket-computing/rocket-critic"
 DAEMON_ENV = "ROCKET_CRITIC_DAEMON"  # see daemon.start
 DIST_NAME = "rocket-critic"
 SUMS = "SHA256SUMS"

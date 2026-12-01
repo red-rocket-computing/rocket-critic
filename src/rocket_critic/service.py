@@ -84,7 +84,7 @@ def render(argv: list[str], workdir: Path, path_env: str) -> str:
 
 [Unit]
 Description=rocket-critic pull request reviewer
-Documentation=https://github.com/sgstreet/rocket-critic
+Documentation=https://github.com/red-rocket-computing/rocket-critic
 Wants=network-online.target
 After=network-online.target
 

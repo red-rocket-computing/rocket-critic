@@ -1156,7 +1156,7 @@ def test_update_refuses_bad_checksum_and_source_checkout(upd, monkeypatch):
     assert upd.pip_calls() == []
 
     res = upd.run("update", "--version", "4.5.6")
-    assert res.exit_code != 0 and "could not find release v4.5.6 of sgstreet/rocket-critic" in res.output
+    assert res.exit_code != 0 and "could not find release v4.5.6 of red-rocket-computing/rocket-critic" in res.output
 
 
 def test_update_install_failure_and_unverified_release(upd, monkeypatch):

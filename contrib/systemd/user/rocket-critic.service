@@ -18,7 +18,7 @@
 
 [Unit]
 Description=rocket-critic pull request reviewer
-Documentation=https://github.com/sgstreet/rocket-critic
+Documentation=https://github.com/red-rocket-computing/rocket-critic
 Wants=network-online.target
 After=network-online.target
 

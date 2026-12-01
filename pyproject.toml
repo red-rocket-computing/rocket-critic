@@ -18,8 +18,8 @@ dev = ["pytest>=8", "pyflakes>=3"]
 rocket-critic = "rocket_critic.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/sgstreet/rocket-critic"
-Issues = "https://github.com/sgstreet/rocket-critic/issues"
+Homepage = "https://github.com/red-rocket-computing/rocket-critic"
+Issues = "https://github.com/red-rocket-computing/rocket-critic/issues"
 
 [tool.hatch.version]
 # The single source of the version; the release workflow checks the tag against it.
