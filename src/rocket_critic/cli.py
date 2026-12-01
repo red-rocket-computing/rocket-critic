@@ -25,8 +25,10 @@ from .config import (
     ClaudeConfig,
     ConfigError,
     Settings,
+    EDITABLE_KEYS,
     add_repo,
     config_path,
+    edit_repo,
     load,
     remove_repo,
     repo_block,
@@ -184,6 +186,61 @@ def add_repo_cmd(ctx: Ctx, name: str, labels: tuple[str, ...], reviewers: tuple[
     created = Workspace(s.workdir).ensure_layout([name])
     what = "replaced the owner/repo placeholder with" if replaced else "added"
     click.echo(f"{what} {name} in {s.path}" + (f"; created {len(created)} directories" if created else ""))
+
+
+@cli.command("edit-repo")
+@click.argument("name", metavar="OWNER/REPO")
+@click.option("--label", "labels", multiple=True, help="Review PRs with this label (repeatable; replaces the list).")
+@click.option("--reviewer", "reviewers", multiple=True,
+              help="Review PRs requesting review from this user or org/team (repeatable; replaces the list).")
+@click.option("--base", "base_branches", multiple=True,
+              help="Only PRs targeting this branch (repeatable; replaces the list).")
+@click.option("--ignore-author", "ignore_authors", multiple=True,
+              help="Skip PRs by this author (repeatable; replaces the list).")
+@click.option("--drafts/--no-drafts", default=None, help="Also review draft PRs, or skip them.")
+@click.option("--label-mode", type=click.Choice(["sticky", "request"]),
+              help="sticky: review every push while labelled; request: a label asks for one review and is "
+                   "removed afterwards.")
+@click.option("--command", "commands", multiple=True,
+              help="PR comment line that requests a review, e.g. /review (repeatable; replaces the list).")
+@click.option("--unset", "unset", multiple=True, type=click.Choice(EDITABLE_KEYS),
+              help="Remove this setting from the entry, so its default applies (repeatable).")
+@pass_ctx
+def edit_repo_cmd(ctx: Ctx, name: str, labels: tuple[str, ...], reviewers: tuple[str, ...],
+                  base_branches: tuple[str, ...], ignore_authors: tuple[str, ...], drafts: bool | None,
+                  label_mode: str | None, commands: tuple[str, ...], unset: tuple[str, ...]) -> None:
+    """Change a watched repo's settings in the config file.
+
+    Each option replaces that setting of the repo's [[repos]] entry; the rest of the
+    file and its comments are kept. Edit the file for per-repo [claude]/[review]
+    overrides. A running watcher is asked to reload the config.
+    """
+    s = ctx.settings
+    changes: dict = {"skip_drafts": None if drafts is None else not drafts, "labels": list(labels) or None,
+                     "reviewers": list(reviewers) or None, "ignore_authors": list(ignore_authors) or None,
+                     "base_branches": list(base_branches) or None, "label_mode": label_mode,
+                     "commands": list(commands) or None}
+    changes = {k: v for k, v in changes.items() if v is not None}
+    clash = sorted(set(changes) & set(unset))
+    if clash:
+        raise click.UsageError(f"cannot both set and --unset {', '.join(clash)}")
+    changes.update(dict.fromkeys(unset))
+    if not changes:
+        raise click.UsageError("nothing to change: give a setting to change or --unset")
+    try:
+        edited, changed = edit_repo(s.path, name, changes)
+    except ConfigError as exc:
+        raise click.ClickException(str(exc)) from None
+    if not changed:
+        click.echo(f"{edited} already has those settings; {s.path} is unchanged")
+        return
+    for key, (old, new) in changed.items():
+        click.echo(f"{key}: {old!r} -> {new!r}")
+    click.echo(f"updated {edited} in {s.path}")
+    pid = running_pid(s.workdir)
+    if pid and pid > 0:
+        daemon.reload(s.workdir)
+        click.echo(f"asked the watcher (pid {pid}) to reload the config")
 
 
 @cli.command("remove-repo")

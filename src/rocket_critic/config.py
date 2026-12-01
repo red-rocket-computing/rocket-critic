@@ -469,19 +469,98 @@ def repo_block(
     for key, value in values.items():
         if value is None:
             continue
-        if isinstance(value, bool):
-            rendered = "true" if value else "false"
-        elif isinstance(value, str):
-            rendered = _toml_str(value)
-        else:
-            rendered = "[" + ", ".join(_toml_str(v) for v in value) + "]"
         line = re.search(rf"^{key} = [^#\n]*?(\s*#.*)?$", block, re.M)
-        comment = line.group(1) or ""
-        # Keep the trailing comment aligned when the value fits in the old column.
-        pad = max(1, len(line.group(0)) - len(comment.lstrip()) - len(f"{key} = {rendered}")) if comment else 0
-        block = block[:line.start()] + f"{key} = {rendered}" + (" " * pad + comment.lstrip() if comment else "") + \
-            block[line.end():]
+        block = block[:line.start()] + _key_line(key, value, line.group(0), line.group(1) or "") + block[line.end():]
     return block
+
+
+def _render(value: bool | str | list[str]) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, str):
+        return _toml_str(value)
+    return "[" + ", ".join(_toml_str(v) for v in value) + "]"
+
+
+def _key_line(key: str, value: bool | str | list[str], old: str, comment: str) -> str:
+    """``key = value`` replacing the line ``old``, keeping its trailing ``comment`` aligned."""
+    rendered = _render(value)
+    if not comment:
+        return f"{key} = {rendered}"
+    # Keep the trailing comment aligned when the value fits in the old column.
+    pad = max(1, len(old) - len(comment.lstrip()) - len(f"{key} = {rendered}"))
+    return f"{key} = {rendered}" + " " * pad + comment.lstrip()
+
+
+EDITABLE_KEYS = ("skip_drafts", "labels", "label_mode", "reviewers", "commands", "ignore_authors", "base_branches")
+
+
+def edit_repo(path: Path, name: str, changes: dict[str, bool | str | list[str] | None]) -> tuple[str, dict]:
+    """Change settings of repo ``name``'s ``[[repos]]`` entry in the config file at ``path``.
+
+    ``changes`` maps keys (see ``EDITABLE_KEYS``) to their new value, or to None to remove the
+    key so the default applies again. Other lines, comments included, are kept; a key that is
+    not in the entry yet is added after its last key. The result is checked to differ only in
+    those settings of that repo before the file is (atomically) rewritten. Returns the repo's
+    name as configured and the settings that actually changed, as ``{key: (old, new)}``.
+    """
+    bad = [k for k in changes if k not in EDITABLE_KEYS]
+    if bad:
+        raise ConfigError(f"cannot edit: {', '.join(bad)}")
+    text = path.read_text()
+    current = parse(tomllib.loads(text))
+    index = next((i for i, r in enumerate(current.repos) if r.name.lower() == name.lower()), None)
+    if index is None:
+        raise ConfigError(f"{name} is not in {path}")
+    repo = current.repos[index]
+    lines = text.splitlines(keepends=True)
+    starts = [i for i, line in enumerate(lines) if _is_header(line, "[[repos]]")]
+    if len(starts) != len(current.repos):
+        raise ConfigError(f"could not find {repo.name}'s [[repos]] entry in {path}; edit it by hand")
+    start = starts[index]
+    end = next((i for i in range(start + 1, len(lines)) if _HEADER_RE.match(lines[i])), len(lines))
+
+    for key, value in changes.items():
+        pos = next((i for i in range(start + 1, end) if re.match(rf"{key}\s*=", lines[i])), None)
+        if pos is None:
+            if value is not None:
+                last = max(i for i in range(start, end) if i == start or re.match(r"[A-Za-z_][\w-]*\s*=", lines[i]))
+                lines.insert(last + 1, f"{key} = {_render(value)}\n")
+                end += 1
+        elif value is None:
+            del lines[pos]
+            end -= 1
+        else:
+            m = re.match(rf"({key}\s*=\s*)([^#\n]*?)(\s*#.*)?$", lines[pos].rstrip("\n"))
+            if not m:
+                raise ConfigError(f"could not edit {key} of {repo.name} in {path}; edit it by hand")
+            lines[pos] = _key_line(key, value, m.group(0), m.group(3) or "") + "\n"
+    new_text = "".join(lines)
+
+    try:
+        new = parse(tomllib.loads(new_text))
+    except (ConfigError, tomllib.TOMLDecodeError) as exc:
+        raise ConfigError(f"editing {repo.name} would make {path} invalid ({exc}); edit it by hand") from None
+    edited = new.repos[index]
+    defaults = parse({"repos": [{"name": repo.name}]}).repos[0]
+    changed = {}
+    for key, value in changes.items():
+        want = getattr(defaults, key) if value is None else value
+        if getattr(edited, key) != want:
+            raise ConfigError(f"could not edit {key} of {repo.name} in {path} cleanly; edit it by hand")
+        if getattr(repo, key) != want:
+            changed[key] = (getattr(repo, key), want)
+    others = {k: getattr(edited, k) for k in vars(edited) if k not in changes}
+    if (others != {k: getattr(repo, k) for k in others}
+            or new.repos[:index] + new.repos[index + 1:] != current.repos[:index] + current.repos[index + 1:]
+            or new.claude != current.claude or new.review != current.review
+            or new.github_app != current.github_app):
+        raise ConfigError(f"could not edit {repo.name} in {path} cleanly; edit it by hand")
+    if changed:
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(new_text)
+        tmp.replace(path)
+    return repo.name, changed
 
 
 def sample_config(workdir: str = DEFAULT_WORKDIR, repos: list[str] | None = None) -> str:
