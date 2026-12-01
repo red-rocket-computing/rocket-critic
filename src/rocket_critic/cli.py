@@ -218,7 +218,8 @@ class ListItem(click.ParamType):
 @click.option("--command", "commands", multiple=True,
               help="PR comment line that requests a review, e.g. /review (repeatable; replaces the list).")
 @click.option("--unset", "unset", multiple=True, type=click.Choice(EDITABLE_KEYS),
-              help="Remove this setting from the entry, so its default applies (repeatable).")
+              help="Remove this setting from the entry, so the loader's default applies (repeatable; for lists, "
+                   "an empty list: not the sample config's ignore_authors bots).")
 @click.option("--add", "adds", multiple=True, metavar="KEY=VALUE", type=ListItem(),
               help="Add VALUE to a list setting (labels, reviewers, commands, ignore_authors, base_branches) "
                    "unless it is already there (repeatable).")
@@ -272,6 +273,9 @@ def edit_repo_cmd(ctx: Ctx, name: str, labels: tuple[str, ...], reviewers: tuple
     for key, (old, new) in changed.items():
         click.echo(f"{key}: {old!r} -> {new!r}")
     click.echo(f"updated {edited} in {s.path}")
+    if "ignore_authors" in unset and "ignore_authors" in changed:
+        click.echo("note: ignore_authors is unset, so no authors are skipped (the sample config's bot list is not "
+                   "restored); use --add ignore_authors=LOGIN to skip some")
     pid = running_pid(s.workdir)
     if pid and pid > 0:
         daemon.reload(s.workdir)

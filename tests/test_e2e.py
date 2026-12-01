@@ -1367,6 +1367,11 @@ def test_edit_repo(env):
     assert env.run("edit-repo", "o/two").exit_code != 0
     assert env.run("edit-repo", "o/two", "--label", "a", "--unset", "labels").exit_code != 0
 
+    res = env.run("edit-repo", "o/two", "--unset", "ignore_authors")
+    assert res.exit_code == 0 and "no authors are skipped" in res.output
+    assert load(env.config).repo("o/two").ignore_authors == []
+    assert "no authors are skipped" not in env.run("edit-repo", "o/two", "--unset", "ignore_authors").output
+
 
 def test_edit_repo_add_and_remove_list_items(env):
     assert env.run("add-repo", "o/two", "--no-check", "--label", "x", "--label", "y").exit_code == 0
