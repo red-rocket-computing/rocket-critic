@@ -145,15 +145,27 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Record the repository this build comes from
+        # `rocket-critic update` takes releases from here, so a fork's build updates from the fork.
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          printf '"""Facts about this build, written by the release workflow."""\n\nRELEASE_REPO = "%s"\n' \
+            "$REPO" > src/rocket_critic/_build.py
+          cat src/rocket_critic/_build.py
       - name: Build sdist and wheel
         run: |
           python -m pip install build
           python -m build
       - name: Check the wheel installs and runs
+        env:
+          REPO: ${{ github.repository }}
         run: |
           python -m venv /tmp/smoke
           /tmp/smoke/bin/pip install dist/*.whl
           /tmp/smoke/bin/rocket-critic --version
+          test "$(/tmp/smoke/bin/python -c 'from rocket_critic import _build; print(_build.RELEASE_REPO)')" \
+            = "$REPO"
           /tmp/smoke/bin/rocket-critic -w /tmp/smoke/work init --repo owner/example
           grep -q 'name = "owner/example"' /tmp/smoke/work/config.toml
       - name: Add a version-less copy of the source archive

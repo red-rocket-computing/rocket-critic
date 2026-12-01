@@ -101,6 +101,7 @@ name = "o/r"
             "reactions": getattr(self, "reactions", []), "removed_labels": getattr(self, "removed_labels", []),
             "login": "me", "logins": {"bot-token": "rc-bot"},
             "releases": getattr(self, "releases", []), "asset_files": getattr(self, "asset_files", {}),
+            "moved_repos": getattr(self, "moved_repos", {}), "missing_repos": getattr(self, "missing_repos", []),
         }))
 
     def new_head(self, content):
@@ -1078,6 +1079,8 @@ def upd(env, monkeypatch):
 
     env.releases, env.asset_files = [], {}
     env.pip_log = env.tmp / "pip.log"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(env.tmp / "xdg"))  # where `update` records the release repo
+    monkeypatch.delenv("ROCKET_CRITIC_RELEASE_REPO", raising=False)
     monkeypatch.setenv("FAKE_PIP_LOG", str(env.pip_log))
     monkeypatch.setattr(updater, "pip_command", lambda: [str(FAKES / "pip")])
     monkeypatch.setattr(updater, "installed_from_source", lambda: None)
@@ -1387,3 +1390,78 @@ def test_remove_repo_reloads_a_running_watcher(daemon_env):
     assert res.exit_code == 0 and f"asked the watcher (pid {pid}) to reload" in res.output
     log = env.workdir / "rocket-critic.log"
     wait_for(lambda: "removed o/r" in log.read_text(), what="config reload")
+
+
+# -- release repository (issue #11) -------------------------------------------------------
+
+def test_release_repo_precedence(upd, monkeypatch):
+    from rocket_critic import _build, updater
+
+    assert updater.release_repo() == (updater.DEFAULT_REPO, "default")
+    monkeypatch.setattr(_build, "RELEASE_REPO", "fork/rocket-critic")
+    assert updater.release_repo() == ("fork/rocket-critic", "the repository this build came from")
+    updater.record_repo("mine/rc")
+    assert updater.release_repo()[0] == "mine/rc" and "recorded for this install" in updater.release_repo()[1]
+    monkeypatch.setenv("ROCKET_CRITIC_RELEASE_REPO", "env/rc")
+    assert updater.release_repo() == ("env/rc", "$ROCKET_CRITIC_RELEASE_REPO")
+    assert updater.release_repo("https://github.com/flag/rc.git") == ("flag/rc", "--repo")
+    with pytest.raises(updater.UpdateError, match="OWNER/REPO"):
+        updater.release_repo("not a repo")
+    updater.record_repo(None)
+    monkeypatch.delenv("ROCKET_CRITIC_RELEASE_REPO")
+    assert updater.release_repo()[0] == "fork/rocket-critic"
+
+
+def repo_lookups(env):
+    return [c[1] for c in env.gh_calls() if c[:1] == ["api"] and c[1].count("/") == 2]
+
+
+def test_update_uses_the_build_repo_and_remembers_repo_option(upd, monkeypatch):
+    from rocket_critic import _build, updater
+
+    upd.add_release("9.0.0")
+    monkeypatch.setattr(_build, "RELEASE_REPO", "fork/rocket-critic")
+    res = upd.run("update", "--check")
+    assert "release repository: fork/rocket-critic (the repository this build came from)" in res.output
+    assert repo_lookups(upd)[-1] == "repos/fork/rocket-critic"
+
+    res = upd.run("update", "--repo", "other/rocket-critic")
+    assert res.exit_code == 0, res.output
+    assert updater.recorded_repo() == "other/rocket-critic"
+    res = upd.run("update", "--check")  # remembered, no flag needed
+    assert "release repository: other/rocket-critic (recorded for this install" in res.output
+
+    monkeypatch.setenv("ROCKET_CRITIC_RELEASE_REPO", "env/rocket-critic")
+    assert "release repository: env/rocket-critic ($ROCKET_CRITIC_RELEASE_REPO)" in upd.run("update", "--check").output
+    assert updater.recorded_repo() == "other/rocket-critic"  # the variable is not remembered
+    monkeypatch.delenv("ROCKET_CRITIC_RELEASE_REPO")
+
+    res = upd.run("update", "--repo", "default", "--check")
+    assert "forgot the release repository" in res.output
+    assert "release repository: fork/rocket-critic" in res.output and updater.recorded_repo() is None
+
+
+def test_update_follows_a_moved_repository(upd):
+    from rocket_critic import updater
+
+    upd.add_release("9.0.0")
+    upd.moved_repos = {updater.DEFAULT_REPO: "new-org/rocket-critic"}
+    upd.write_gh()
+    res = upd.run("update", "--check")
+    assert res.exit_code == 0, res.output
+    assert f"release repository moved: {updater.DEFAULT_REPO} -> new-org/rocket-critic" in res.output
+    assert "release repository: new-org/rocket-critic (recorded for this install" in res.output
+    assert updater.recorded_repo() == "new-org/rocket-critic"
+    upd.run("update", "--check")
+    assert repo_lookups(upd)[-1] == "repos/new-org/rocket-critic"  # later runs ask the new name directly
+
+    upd.missing_repos = ["new-org/rocket-critic"]
+    upd.write_gh()
+    res = upd.run("update")
+    assert res.exit_code != 0 and "release repository new-org/rocket-critic was not found" in res.output
+    assert "--repo OWNER/REPO" in res.output and upd.pip_calls() == []
+
+
+def test_doctor_shows_the_release_repository(upd):
+    out = upd.run("doctor").output
+    assert "release repository (for `update`): red-rocket-computing/rocket-critic (default)" in out

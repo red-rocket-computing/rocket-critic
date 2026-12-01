@@ -35,6 +35,12 @@ route = path.split("?", 1)[0]
 if path.startswith("repos/o/missing"):
     print("gh: Not Found (HTTP 404)", file=sys.stderr)
     sys.exit(1)
+if args[0] == "api" and route.count("/") == 2:  # a repository: follow renames and transfers
+    name = route[len("repos/"):]
+    if name in data.get("missing_repos", []):
+        print("gh: Not Found (HTTP 404)", file=sys.stderr)
+        sys.exit(1)
+    out({"full_name": data.get("moved_repos", {}).get(name, name)})
 if args[0] == "api" and "/releases/" in route:
     releases = data.get("releases", [])
     if route.endswith("/releases/latest") and releases:
