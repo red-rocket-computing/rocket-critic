@@ -191,6 +191,17 @@ class State:
             rows = self.db.execute("SELECT * FROM reviews ORDER BY updated_at DESC LIMIT ?", (limit,))
         return [Record(**row) for row in rows]
 
+    def summary(self, repo: str) -> dict:
+        """Totals over every review of ``repo``: PRs seen, commits per status, cost and time spent."""
+        row = self.db.execute(
+            "SELECT COUNT(DISTINCT pr) AS prs, COALESCE(SUM(cost_usd), 0) AS cost, "
+            "COALESCE(SUM(duration_ms), 0) AS ms, MAX(updated_at) AS last FROM reviews WHERE repo = ?", (repo,)
+        ).fetchone()
+        by_status = {r["status"]: r["n"] for r in self.db.execute(
+            "SELECT status, COUNT(*) AS n FROM reviews WHERE repo = ? GROUP BY status", (repo,))}
+        return {"prs": row["prs"], "cost_usd": row["cost"], "duration_ms": row["ms"], "last": row["last"],
+                "by_status": by_status}
+
     def comment_watch(self, repo: str) -> tuple[float, float]:
         """``(started_at, last_poll)`` for comment commands in ``repo``, starting the watch now if new."""
         now = time.time()
