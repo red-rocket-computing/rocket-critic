@@ -139,8 +139,8 @@ name = "o/r"
         log = Path(str(self.gh_data) + ".log")
         return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
 
-    def run(self, *args):
-        return CliRunner().invoke(cli, ["-c", str(self.config), *args], catch_exceptions=False)
+    def run(self, *args, input=None):
+        return CliRunner().invoke(cli, ["-c", str(self.config), *args], input=input, catch_exceptions=False)
 
     def calls(self):
         if not self.claude_log.exists():
@@ -1345,6 +1345,55 @@ def test_update_restarts_the_service(upd, svc, tmp_path, monkeypatch):
     finally:
         child.terminate()
         child.wait(timeout=30)
+
+
+# -- edit-config ----------------------------------------------------------------------
+
+def _editor(tmp_path, monkeypatch, *replacements):
+    """An $EDITOR that applies each (old, new) text replacement to the file it is given, one per run."""
+    import json
+    import sys
+    script = tmp_path / "editor.py"
+    state = tmp_path / "editor-state.json"
+    state.write_text(json.dumps({"n": 0, "edits": [list(r) for r in replacements]}))
+    script.write_text(
+        "import json, sys\nst = json.load(open(%r))\nold, new = st['edits'][min(st['n'], len(st['edits']) - 1)]\n"
+        "st['n'] += 1\njson.dump(st, open(%r, 'w'))\nt = open(sys.argv[1]).read()\n"
+        "open(sys.argv[1], 'w').write(t.replace(old, new))\n" % (str(state), str(state)))
+    monkeypatch.setenv("EDITOR", f"{sys.executable} {script}")
+    monkeypatch.delenv("VISUAL", raising=False)
+
+
+def test_edit_config_saves_a_valid_edit(env, tmp_path, monkeypatch):
+    _editor(tmp_path, monkeypatch, ("poll_interval = 60", "poll_interval = 90"))
+    res = env.run("edit-config")
+    assert res.exit_code == 0, res.output
+    assert "-poll_interval = 60" in res.output and "+poll_interval = 90" in res.output
+    assert load(env.config).poll_interval == 90
+    assert not list(env.config.parent.glob(".*.edit.toml"))
+
+
+def test_edit_config_rejects_an_invalid_edit(env, tmp_path, monkeypatch):
+    before = env.config.read_text()
+    _editor(tmp_path, monkeypatch, ("poll_interval = 60", "poll_interval = 1"))
+    res = env.run("edit-config", input="n\n")
+    assert res.exit_code == 0 and "invalid config" in res.output and "unchanged" in res.output
+    assert env.config.read_text() == before
+
+    # Edit again: the second editor run fixes what the first broke.
+    _editor(tmp_path, monkeypatch, ("poll_interval = 60", "poll_interval = 1"), ("poll_interval = 1", "poll_interval = 45"))
+    res = env.run("edit-config", input="y\n")
+    assert res.exit_code == 0 and "invalid config" in res.output and "saved" in res.output
+    assert load(env.config).poll_interval == 45
+
+
+def test_edit_config_no_changes_and_new_repo(env, tmp_path, monkeypatch):
+    _editor(tmp_path, monkeypatch, ("nothing-like-this", "x"))
+    assert "no changes" in env.run("edit-config").output
+    _editor(tmp_path, monkeypatch, ('name = "o/r"', 'name = "o/r"\n\n[[repos]]\nname = "o/new"'))
+    res = env.run("edit-config")
+    assert res.exit_code == 0 and "added o/new" in res.output
+    assert (env.workdir / "prs" / "o" / "new").exists()
 
 
 # -- edit-repo ------------------------------------------------------------------------
