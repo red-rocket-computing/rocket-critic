@@ -1402,7 +1402,6 @@ def test_edit_config_saves_a_valid_edit(env, tmp_path, monkeypatch):
 
 def test_edit_config_scratch_copy_is_private(env, tmp_path, monkeypatch):
     import os
-    import stat
     import sys
     seen = tmp_path / "mode"
     script = tmp_path / "peek.py"
