@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import difflib
 import logging
 import os
 import re
@@ -130,6 +131,69 @@ def init(ctx: Ctx, repos: tuple[str, ...], force: bool) -> None:
     hint = f" -w {ctx.workdir}" if ctx.workdir and not ctx.config_path else ""
     todo = "[claude]" if repos else "[[repos]] and [claude]"
     click.echo(f"edit {todo} then run `rocket-critic{hint} doctor`")
+
+
+@cli.command("edit-config")
+@pass_ctx
+def edit_config_cmd(ctx: Ctx) -> None:
+    """Edit the config file in $VISUAL / $EDITOR, checking it before it is saved.
+
+    You edit a copy. When the editor exits the copy is validated; if it is invalid
+    you can edit it again or discard it, and the real file is never touched. A valid
+    copy replaces the config (after a diff of what changed), directories for new
+    repos are created, and a running watcher is asked to reload. The watcher also
+    notices file changes by itself, but only reloads a config that is valid.
+    """
+    s = ctx.settings
+    path = s.path
+    original = path.read_text()
+    scratch = path.with_name(f".{path.name}.edit.toml")  # beside the config: relative paths resolve the same
+    scratch.write_text(original)
+    scratch.chmod(path.stat().st_mode & 0o777)
+    try:
+        while True:
+            try:
+                click.edit(filename=str(scratch))
+            except click.ClickException as exc:
+                raise click.ClickException(f"{exc.format_message()} (set $VISUAL or $EDITOR)") from None
+            edited = scratch.read_text()
+            if edited == original:
+                click.echo(f"no changes to {path}")
+                return
+            try:
+                new = load(scratch, ctx.workdir)
+                break
+            except ConfigError as exc:
+                click.echo(f"invalid config: {str(exc).replace(str(scratch), str(path))}", err=True)
+                if not click.confirm("edit it again?", default=True):
+                    click.echo(f"discarded; {path} is unchanged")
+                    return
+        if path.read_text() != original:
+            keep = path.with_name(path.name + ".edited")
+            scratch.replace(keep)
+            raise click.ClickException(f"{path} changed while you were editing it; not overwriting it. "
+                                       f"Your version is saved as {keep}")
+        click.echo("".join(difflib.unified_diff(original.splitlines(keepends=True), edited.splitlines(keepends=True),
+                                                f"{path.name} (before)", f"{path.name} (after)")), nl=False)
+        scratch.replace(path)
+    finally:
+        scratch.unlink(missing_ok=True)
+
+    old_names = {r.name.lower() for r in s.repos}
+    added = [r.name for r in new.repos if r.name.lower() not in old_names]
+    removed = sorted(r.name for r in s.repos if r.name.lower() not in {x.name.lower() for x in new.repos})
+    click.echo(f"saved {path}" + (f"; added {', '.join(added)}" if added else "")
+               + (f"; removed {', '.join(removed)}" if removed else ""))
+    if added:
+        Workspace(new.workdir).ensure_layout(added)
+    if not new.repos:
+        click.echo("warning: no repos are configured, so a watcher will keep its current config")
+    if new.workdir != s.workdir:
+        click.echo(f"note: workdir changed to {new.workdir}; a running watcher keeps using {s.workdir} until restarted")
+    pid = running_pid(s.workdir)
+    if pid and pid > 0:
+        daemon.reload(s.workdir)
+        click.echo(f"asked the watcher (pid {pid}) to reload the config")
 
 
 @cli.command("add-repo")
