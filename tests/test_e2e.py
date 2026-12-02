@@ -1360,12 +1360,14 @@ def test_show_repo(env, monkeypatch):
     env.config.write_text(text.rstrip("\n") + '\n[repos.review]\nlevel = "high"\n')
     res = env.run("show-repo", "O/R", "-n", "5")
     assert res.exit_code == 0, res.output
-    assert "labels            bug, ai" in res.output
-    assert "level             high  [override]" in res.output
+    assert "labels              bug, ai" in res.output
+    assert "level               high  [override]" in res.output
     assert "1 PR(s), 1 commit(s): 1 done" in res.output and "#1" in res.output and "done" in res.output
-    assert "env               ANTHROPIC_BASE_URL, GH_TOKEN" in res.output  # names only...
+    assert "env                 ANTHROPIC_BASE_URL, GH_TOKEN" in res.output  # names only...
     assert "localhost:11434" not in res.output and "RC_TOK" not in res.output  # ...never values
     assert env.run("show-repo", "o/nope").exit_code != 0
+    assert "max_reviews_per_pr  5\n" in res.output  # the longest name still has a gap before its value
+    assert "comment             true\n" in res.output and "True" not in res.output and "False" not in res.output
 
     monkeypatch.delenv("RC_TOK", raising=False)
     res = env.run("show-repo", "o/r")
