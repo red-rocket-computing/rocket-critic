@@ -1349,7 +1349,7 @@ def test_update_restarts_the_service(upd, svc, tmp_path, monkeypatch):
 
 # -- show-repo ------------------------------------------------------------------------
 
-def test_show_repo(env):
+def test_show_repo(env, monkeypatch):
     res = env.run("show-repo", "o/r")
     assert res.exit_code == 0, res.output
     assert "Reviews\n  none yet" in res.output and "level" in res.output and "[override]" not in res.output
@@ -1366,6 +1366,12 @@ def test_show_repo(env):
     assert "env               ANTHROPIC_BASE_URL, GH_TOKEN" in res.output  # names only...
     assert "localhost:11434" not in res.output and "RC_TOK" not in res.output  # ...never values
     assert env.run("show-repo", "o/nope").exit_code != 0
+
+    monkeypatch.delenv("RC_TOK", raising=False)
+    res = env.run("show-repo", "o/r")
+    assert "(dropped GH_TOKEN: $RC_TOK unset)" in res.output  # names the variable, not just the key
+    monkeypatch.setattr("rocket_critic.cli.running_pid", lambda workdir: -1)
+    assert "watcher: running\n" in env.run("show-repo", "o/r").output  # lock held, pid unknown
 
 
 # -- edit-config ----------------------------------------------------------------------
@@ -1392,6 +1398,21 @@ def test_edit_config_saves_a_valid_edit(env, tmp_path, monkeypatch):
     assert "-poll_interval = 60" in res.output and "+poll_interval = 90" in res.output
     assert load(env.config).poll_interval == 90
     assert not list(env.config.parent.glob(".*.edit.toml"))
+
+
+def test_edit_config_scratch_copy_is_private(env, tmp_path, monkeypatch):
+    import os
+    import stat
+    import sys
+    seen = tmp_path / "mode"
+    script = tmp_path / "peek.py"
+    script.write_text(f"import os, stat, sys\nopen({str(seen)!r}, 'w').write(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode)))\n")
+    monkeypatch.setenv("EDITOR", f"{sys.executable} {script}")
+    monkeypatch.delenv("VISUAL", raising=False)
+    env.config.chmod(0o600)
+    os.umask(0o022)
+    assert env.run("edit-config").exit_code == 0
+    assert seen.read_text() == "0o600"
 
 
 def test_edit_config_rejects_an_invalid_edit(env, tmp_path, monkeypatch):
@@ -1433,6 +1454,9 @@ def test_edit_repo(env):
 
     res = env.run("edit-repo", "o/two", "--label", "a", "--label", "b")
     assert res.exit_code == 0 and "unchanged" in res.output
+    assert env.run("edit-repo", "o/two", "--add", " labels = spaced ").exit_code == 0
+    assert load(env.config).repo("o/two").labels == ["a", "b", "spaced"]
+    assert env.run("edit-repo", "o/two", "--remove", "labels= spaced").exit_code == 0
     assert env.run("edit-repo", "o/nope", "--label", "a").exit_code != 0
     assert env.run("edit-repo", "o/two").exit_code != 0
     assert env.run("edit-repo", "o/two", "--label", "a", "--unset", "labels").exit_code != 0

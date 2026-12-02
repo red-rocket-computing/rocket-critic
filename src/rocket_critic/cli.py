@@ -21,13 +21,13 @@ from .config import (
     CONFIG_NAME,
     DEFAULT_CONFIG_PATH,
     DEFAULT_WORKDIR,
+    EDITABLE_KEYS,
     LEVELS,
     MIN_POLL_INTERVAL,
     PLACEHOLDER_REPO,
     ClaudeConfig,
     ConfigError,
     Settings,
-    EDITABLE_KEYS,
     add_repo,
     config_path,
     edit_repo,
@@ -149,8 +149,11 @@ def edit_config_cmd(ctx: Ctx) -> None:
     path = s.path
     original = path.read_text()
     scratch = path.with_name(f".{path.name}.edit.toml")  # beside the config: relative paths resolve the same
-    scratch.write_text(original)
-    scratch.chmod(path.stat().st_mode & 0o777)
+    scratch.unlink(missing_ok=True)  # a leftover from a crash; recreate it with the right mode
+    fd = os.open(scratch, os.O_WRONLY | os.O_CREAT | os.O_EXCL, path.stat().st_mode & 0o777)
+    with os.fdopen(fd, "w") as fh:  # the mode is set at creation: the config may hold tokens
+        fh.write(original)
+    os.chmod(scratch, path.stat().st_mode & 0o777)  # not narrowed by the umask
     try:
         while True:
             try:
@@ -262,6 +265,7 @@ class ListItem(click.ParamType):
 
     def convert(self, value, param, ctx):
         key, sep, item = str(value).partition("=")
+        key, item = key.strip(), item.strip()
         if not sep or not item.strip() or key not in LIST_KEYS:
             self.fail(f"expected KEY=VALUE with KEY one of {', '.join(LIST_KEYS)}, got {value!r}", param, ctx)
         return key, item
@@ -960,7 +964,8 @@ def _show_table(title: str, current, base) -> None:
         if f.name == "env":
             keys = ", ".join(sorted(value)) or "-"
             missing = current.unresolved_env()
-            click.echo(f"  {'env':18}{keys}" + (f"  (dropped, variable unset: {', '.join(sorted(missing))})"
+            unset = sorted({v for names in missing.values() for v in names})
+            click.echo(f"  {'env':18}{keys}" + (f"  (dropped {', '.join(sorted(missing))}: ${', $'.join(unset)} unset)"
                                                 if missing else "") + ("  [override]" if value != default else ""))
             continue
         shown = ", ".join(map(str, value)) if isinstance(value, list) else str(value)
@@ -985,7 +990,7 @@ def show_repo_cmd(ctx: Ctx, name: str, limit: int) -> None:
         raise click.ClickException(f"{name} is not in {s.path}")
     click.echo(f"{repo.name}  (config {s.path})")
     pid = running_pid(s.workdir)
-    click.echo(f"watcher: {f'running (pid {pid})' if pid else 'not running'}")
+    click.echo("watcher: " + (("running" + (f" (pid {pid})" if pid > 0 else "")) if pid else "not running"))
     click.echo("\nFilters")
     for key in ("skip_drafts", "labels", "label_mode", "reviewers", "commands", "ignore_authors", "base_branches"):
         value = getattr(repo, key)
