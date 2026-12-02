@@ -1347,6 +1347,27 @@ def test_update_restarts_the_service(upd, svc, tmp_path, monkeypatch):
         child.wait(timeout=30)
 
 
+# -- show-repo ------------------------------------------------------------------------
+
+def test_show_repo(env):
+    res = env.run("show-repo", "o/r")
+    assert res.exit_code == 0, res.output
+    assert "Reviews\n  none yet" in res.output and "level" in res.output and "[override]" not in res.output
+
+    assert env.run("review", "o/r#1").exit_code == 0
+    assert env.run("edit-repo", "o/r", "--label", "bug", "--label", "ai").exit_code == 0
+    text = env.config.read_text()
+    env.config.write_text(text.rstrip("\n") + '\n[repos.review]\nlevel = "high"\n')
+    res = env.run("show-repo", "O/R", "-n", "5")
+    assert res.exit_code == 0, res.output
+    assert "labels            bug, ai" in res.output
+    assert "level             high  [override]" in res.output
+    assert "1 PR(s), 1 commit(s): 1 done" in res.output and "#1" in res.output and "done" in res.output
+    assert "env               ANTHROPIC_BASE_URL, GH_TOKEN" in res.output  # names only...
+    assert "localhost:11434" not in res.output and "RC_TOK" not in res.output  # ...never values
+    assert env.run("show-repo", "o/nope").exit_code != 0
+
+
 # -- edit-config ----------------------------------------------------------------------
 
 def _editor(tmp_path, monkeypatch, *replacements):

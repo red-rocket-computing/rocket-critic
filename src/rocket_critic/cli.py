@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import dataclasses
 import difflib
 import logging
 import os
@@ -945,6 +946,71 @@ def review(ctx: Ctx, pr_ref: str, level: str | None, model: str | None, comment:
         click.echo(f"saved to {outcome.output_path}", err=True)
     if outcome.status != DONE:
         raise click.ClickException(f"{pr.ref}: {outcome.status}: {outcome.detail}")
+
+
+def _when(ts: float | None) -> str:
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)) if ts else "-"
+
+
+def _show_table(title: str, current, base) -> None:
+    """Print the fields of a config dataclass; those that differ from ``base`` are marked as overrides."""
+    click.echo(f"\n{title}")
+    for f in dataclasses.fields(current):
+        value, default = getattr(current, f.name), getattr(base, f.name)
+        if f.name == "env":
+            keys = ", ".join(sorted(value)) or "-"
+            missing = current.unresolved_env()
+            click.echo(f"  {'env':18}{keys}" + (f"  (dropped, variable unset: {', '.join(sorted(missing))})"
+                                                if missing else "") + ("  [override]" if value != default else ""))
+            continue
+        shown = ", ".join(map(str, value)) if isinstance(value, list) else str(value)
+        click.echo(f"  {f.name:18}{shown or '-'}" + ("  [override]" if value != default else ""))
+
+
+@cli.command("show-repo")
+@click.argument("name", metavar="OWNER/REPO")
+@click.option("-n", "--limit", default=10, show_default=True, help="How many recent reviews to list.")
+@pass_ctx
+def show_repo_cmd(ctx: Ctx, name: str, limit: int) -> None:
+    """Show a repo's settings and its recent reviews.
+
+    Prints the filters from its [[repos]] entry, the [claude] and [review]
+    settings that apply to it ([override] marks those its own tables change;
+    env values are not shown), and totals and the latest reviews from the
+    state database.
+    """
+    s = ctx.settings
+    repo = next((r for r in s.repos if r.name.lower() == name.lower()), None)
+    if repo is None:
+        raise click.ClickException(f"{name} is not in {s.path}")
+    click.echo(f"{repo.name}  (config {s.path})")
+    pid = running_pid(s.workdir)
+    click.echo(f"watcher: {f'running (pid {pid})' if pid else 'not running'}")
+    click.echo("\nFilters")
+    for key in ("skip_drafts", "labels", "label_mode", "reviewers", "commands", "ignore_authors", "base_branches"):
+        value = getattr(repo, key)
+        click.echo(f"  {key:18}{', '.join(value) or '-' if isinstance(value, list) else str(value).lower()}")
+    _show_table("Review", repo.review, s.review)
+    _show_table("Claude", repo.claude, s.claude)
+
+    ws = Workspace(s.workdir)
+    state = State(s.workdir / "state.db")
+    total = state.summary(repo.name)
+    click.echo("\nReviews")
+    if not total["by_status"]:
+        click.echo("  none yet")
+        return
+    counts = ", ".join(f"{n} {status}" for status, n in sorted(total["by_status"].items()))
+    click.echo(f"  {total['prs']} PR(s), {sum(total['by_status'].values())} commit(s): {counts}")
+    cost = f", ${total['cost_usd']:.2f} spent" if total["cost_usd"] else ""
+    click.echo(f"  last activity {_when(total['last'])}; {format_duration(round(total['duration_ms'] / 1000))} "
+               f"of review time{cost}")
+    click.echo(f"  clone {'present' if ws.bare_path(repo.name).exists() else 'not cloned yet'}")
+    click.echo(f"\n  {'WHEN':16}  {'PR':>6}  {'SHA':7}  {'STATUS':9}  {'TRY':3}  {'TIME':>6}  DETAIL")
+    for r in state.recent(repo.name, limit):
+        secs = f"{r.duration_ms / 1000:.0f}s" if r.duration_ms else ""
+        click.echo(f"  {_when(r.updated_at):16}  {'#' + str(r.pr):>6}  {r.head_sha[:7]:7}  {r.status:9}  "
+                   f"{r.attempts:>3}  {secs:>6}  {r.error or r.output_path or ''}")
 
 
 @cli.command()
