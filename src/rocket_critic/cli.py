@@ -956,6 +956,15 @@ def _when(ts: float | None) -> str:
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)) if ts else "-"
 
 
+_NAME_WIDTH = 20  # wide enough for the longest setting name (max_reviews_per_pr) plus two spaces
+
+
+def _show_value(value) -> str:
+    if isinstance(value, bool):
+        return str(value).lower()
+    return (", ".join(map(str, value)) if isinstance(value, list) else str(value)) or "-"
+
+
 def _show_table(title: str, current, base) -> None:
     """Print the fields of a config dataclass; those that differ from ``base`` are marked as overrides."""
     click.echo(f"\n{title}")
@@ -965,11 +974,10 @@ def _show_table(title: str, current, base) -> None:
             keys = ", ".join(sorted(value)) or "-"
             missing = current.unresolved_env()
             unset = sorted({v for names in missing.values() for v in names})
-            click.echo(f"  {'env':18}{keys}" + (f"  (dropped {', '.join(sorted(missing))}: ${', $'.join(unset)} unset)"
+            click.echo(f"  {'env':{_NAME_WIDTH}}{keys}" + (f"  (dropped {', '.join(sorted(missing))}: ${', $'.join(unset)} unset)"
                                                 if missing else "") + ("  [override]" if value != default else ""))
             continue
-        shown = ", ".join(map(str, value)) if isinstance(value, list) else str(value)
-        click.echo(f"  {f.name:18}{shown or '-'}" + ("  [override]" if value != default else ""))
+        click.echo(f"  {f.name:{_NAME_WIDTH}}{_show_value(value)}" + ("  [override]" if value != default else ""))
 
 
 @cli.command("show-repo")
@@ -993,8 +1001,7 @@ def show_repo_cmd(ctx: Ctx, name: str, limit: int) -> None:
     click.echo("watcher: " + (("running" + (f" (pid {pid})" if pid > 0 else "")) if pid else "not running"))
     click.echo("\nFilters")
     for key in ("skip_drafts", "labels", "label_mode", "reviewers", "commands", "ignore_authors", "base_branches"):
-        value = getattr(repo, key)
-        click.echo(f"  {key:18}{', '.join(value) or '-' if isinstance(value, list) else str(value).lower()}")
+        click.echo(f"  {key:{_NAME_WIDTH}}{_show_value(getattr(repo, key))}")
     _show_table("Review", repo.review, s.review)
     _show_table("Claude", repo.claude, s.claude)
 
