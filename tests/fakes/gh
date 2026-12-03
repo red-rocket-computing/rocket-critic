@@ -117,7 +117,24 @@ if args[0] == "api" and route.endswith("/reviews") and "POST" in args:
     out(review)
 if args[0] == "api" and route.endswith("/reviews"):
     pages(data.get("reviews", []))
+if args[0] == "api" and "PATCH" in args and "/pulls/comments/" in route:
+    if os.environ.get("FAKE_GH_PATCH_ERROR"):
+        print(os.environ["FAKE_GH_PATCH_ERROR"], file=sys.stderr)
+        sys.exit(1)
+    payload = json.loads(sys.stdin.read())
+    comment_id = int(route.rsplit("/", 1)[-1])
+    for c in data.get("comments", []):
+        if c["id"] == comment_id:
+            c["body"] = payload["body"]
+            data.setdefault("edited_comments", []).append({"id": comment_id, "token": os.environ.get("GH_TOKEN", "")})
+            save()
+            out(c)
+    print("gh: Not Found (HTTP 404)", file=sys.stderr)
+    sys.exit(1)
 if args[0] == "api" and route.endswith("/comments") and "/pulls/" in route:
+    if os.environ.get("FAKE_GH_COMMENTS_ERROR"):
+        print(os.environ["FAKE_GH_COMMENTS_ERROR"], file=sys.stderr)
+        sys.exit(1)
     pages(data.get("comments", []))
 if args[0] == "api" and route.endswith("/timeline"):
     pages(data.get("timeline", []))

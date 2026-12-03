@@ -61,6 +61,8 @@ incremental = true                   # re-reviews only cover new commits and see
 severities = "code-review"           # code-review: 🔴 Important, 🟡 Nit, 🟣 Pre-existing
                                      # traditional: 🔴 Critical, 🟠 High, 🟡 Medium, 🔵 Low, ⚪ Info
 min_severity = ""                    # leave out less severe findings, e.g. "important" or "medium"
+fix_labels = false                   # posting = "claude": rewrite the severity labels claude wrote in the
+                                     # scale's form; comments with none are only logged (see README)
 review_md = true                     # follow REVIEW.md from the repo's default branch (never the PR's copy)
 guidelines = ""                      # extra review rules: a Markdown file (relative to this file)
 posting = "claude"                   # claude: /code-review posts its own comments; rocket-critic: claude

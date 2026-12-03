@@ -124,6 +124,7 @@ class ReviewConfig:
     # claude write its findings to a file, checks each one's severity and posts them itself.
     posting: str = "claude"
     severities: str = "code-review"  # severity scale: "code-review" or "traditional"
+    fix_labels: bool = False  # posting = "claude": check the severity labels claude wrote and correct their form
     min_severity: str = ""  # leave out findings less severe than this level ("" = post all)
     review_md: bool = True  # follow REVIEW.md from the repo's default branch
     guidelines: str = ""  # a Markdown file of extra review rules
@@ -389,6 +390,7 @@ def _review(raw: dict[str, Any], where: str) -> ReviewConfig:
     if r.min_severity and r.min_severity not in SCALES[r.severities].keys:
         raise ConfigError(f"{where}.min_severity must be \"\" or one of {', '.join(SCALES[r.severities].keys)} "
                           f"(the {r.severities} severities)")
+    r.fix_labels = _bool(raw.pop("fix_labels", r.fix_labels), f"{where}.fix_labels")
     r.review_md = _bool(raw.pop("review_md", r.review_md), f"{where}.review_md")
     r.guidelines = _str(raw.pop("guidelines", r.guidelines), f"{where}.guidelines")
     if raw:

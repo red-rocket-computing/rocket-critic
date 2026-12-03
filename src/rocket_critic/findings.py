@@ -132,12 +132,79 @@ class Finding:
 
     @property
     def label(self) -> str:
-        lvl = SCALES[self.scale].level(self.severity)
-        return f"{lvl.marker} **{lvl.name}**" + (" (pre-existing)" if self.pre_existing else "")
+        return make_label(SCALES[self.scale], self.severity, self.pre_existing)
 
     def where(self) -> str:
         lines = f"{self.start_line}-{self.line}" if self.start_line else str(self.line)
         return f"`{self.path}:{lines}`"
+
+
+def make_label(scale: Scale, key: str, pre_existing: bool = False) -> str:
+    """The label rocket-critic puts in front of a finding: "🟡 **Medium** (pre-existing)"."""
+    lvl = scale.level(key)
+    return f"{lvl.marker} **{lvl.name}**" + (" (pre-existing)" if pre_existing else "")
+
+
+# The first line of a comment up to its first colon, which is where a severity label ends.
+_LABEL_HEAD = re.compile(r"^\s*(?P<head>[^:\n]{1,80}?)\s*:[ \t]*(?P<rest>.*)$", re.S)
+# Words that only ever name a severity. A comment's first word before a colon is often a category or plain
+# prose ("Security: ...", "Bug: ...", "Note: ...", "Question: ..."), which the scales list as synonyms
+# for a model's `severity` field but which is not a label: only these, and the scale's own level names,
+# count as one here.
+_LABEL_WORDS = frozenset({
+    "critical", "blocker", "blocking", "severe", "showstopper", "major", "important", "high", "medium",
+    "moderate", "low", "minor", "nit", "nitpick", "trivial", "cosmetic", "informational",
+})
+_PRE_EXISTING_NAMES = frozenset({"pre-existing", "pre existing", "preexisting"})
+# What is left of that once markers and bold are gone: a name and an optional note in brackets.
+_NAME_NOTE = re.compile(r"^(?P<name>[a-z][a-z \-]*?)\s*(?:\((?P<note>[^()]*)\))?$", re.I)
+_MARKER_CHARS = re.compile("[*`\uFE0F" + "".join(_MARKERS) + "]")
+_PRE_EXISTING_NOTE = re.compile(r"pre[\s-]?existing|not (?:from|introduced by) this (?:change|pr|pull request)", re.I)
+
+# check_label() results
+LABEL_OK = "ok"  # already in rocket-critic's form
+LABEL_FIXED = "fixed"  # a label in some other form, rewritten
+LABEL_MISSING = "missing"  # no severity label at all
+LABEL_UNKNOWN = "unknown"  # pre-existing, but this scale also needs a level that the comment does not give
+
+
+@dataclass(frozen=True)
+class LabelCheck:
+    status: str
+    body: str  # what the comment should say; the comment's own text unless fixed
+
+
+def check_label(body: str, scale: Scale = CODE_REVIEW) -> LabelCheck:
+    """Check the severity label at the start of a comment claude posted, and put it in rocket-critic's form.
+
+    Recognises the label in other forms ("Important: ...", "Nit (optional): ...", "Low (nit): ...",
+    "**High**: ...", "Pre-existing (not from this change, not blocking): ...") and rewrites it as the
+    marker and bold name of ``scale`` ("🟡 **Medium**: ..."). A name that is not a level of the scale, or
+    only a colon in ordinary text ("Fix: ..."), is not a label, so the comment is reported missing one and
+    left alone: its severity can't be guessed.
+    """
+    m = _LABEL_HEAD.match(body)
+    parsed = _NAME_NOTE.match(" ".join(_MARKER_CHARS.sub(" ", m["head"]).split())) if m else None
+    if not m or not parsed:
+        return LabelCheck(LABEL_MISSING, body)
+    name, note = parsed["name"].strip(), parsed["note"] or ""
+    word = " ".join(name.lower().split())
+    names = {lvl.key for sc in SCALES.values() for lvl in sc.levels} | {lvl.name.lower() for sc in SCALES.values()
+                                                                        for lvl in sc.levels}
+    key = scale.normalize(name) if word in _LABEL_WORDS or word in names else None
+    old = bool(_PRE_EXISTING_NOTE.search(note)) or word in _PRE_EXISTING_NAMES
+    if key is None and not old:
+        return LabelCheck(LABEL_MISSING, body)
+    if scale.pre_existing_flag:
+        if key is None:
+            return LabelCheck(LABEL_UNKNOWN, body)
+    elif old:
+        key, old = "pre-existing", False
+    label = make_label(scale, key, old)
+    rest = m["rest"]
+    # Keep the line break after the colon when the text starts on the next line
+    fixed = f"{label}:" + ("" if not rest or rest[0] in "\r\n" else " ") + rest
+    return LabelCheck(LABEL_OK if fixed == body else LABEL_FIXED, fixed)
 
 
 def normalize_severity(value: Any, scale: Scale = CODE_REVIEW) -> str | None:

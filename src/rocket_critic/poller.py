@@ -18,10 +18,10 @@ from pathlib import Path
 from . import filters, proc
 from .config import RepoConfig, Settings
 from .ghapp import GitHubApp, GitHubAppError
-from .findings import (FINDINGS_FILE, SCALES, FindingsError, Review, build_review, commentable_lines, counts,
-                       extract_json, parse_findings)
+from .findings import (FINDINGS_FILE, LABEL_FIXED, LABEL_MISSING, LABEL_UNKNOWN, SCALES, FindingsError,
+                       Review, build_review, check_label, commentable_lines, counts, extract_json, parse_findings)
 from .github import GitHub, PullRequest
-from .runner import (FINDINGS, ReviewError, ReviewResult, build_env, posting_mode, rereview_context, review_rules,
+from .runner import (FINDINGS, POST, ReviewError, ReviewResult, build_env, posting_mode, rereview_context, review_rules,
                      run_review)
 from .github import _ts
 from .state import ATTENTION, DONE, FAILED, PHASE_POST, PHASE_REVIEW, SKIPPED, Record, State
@@ -159,6 +159,8 @@ class Critic:
         (out_dir / f"{pr.head_sha[:12]}.json").write_text(json.dumps(result.raw, indent=2) + "\n")
 
         status = FAILED if result.is_error else DONE
+        if status == DONE and mode == POST and repo.review.fix_labels:
+            self.fix_labels(pr, repo, extra_env)
         error = (result.text.strip().splitlines() or ["claude reported an error"])[-1] if result.is_error else None
         if status == DONE and mode == FINDINGS:
             post = repo.review.comment if comment is None else comment
@@ -240,6 +242,46 @@ class Critic:
         log.info("%s: posted %d inline comment(s), %d in the review body: %s", pr.ref, len(review.inline),
                  len(review.outside), what)
         return DONE, None
+
+    def fix_labels(self, pr: PullRequest, repo: RepoConfig, extra_env: dict[str, str]) -> None:
+        """Check the severity labels on the inline comments claude just posted (``posting = "claude"``).
+
+        A label in another form ("Nit (optional):", "Important:") is rewritten as the configured scale's
+        ("🟡 **Nit**:"). A comment with no label, or one this scale can't place, is left as it is and
+        logged: its severity can't be guessed. Only comments this identity posted since the review
+        started are looked at, never replies or other people's comments. Failing to check never fails the review.
+        """
+        rec = self.state.get(pr.repo, pr.number, pr.head_sha)
+        login = self.identity(repo)
+        if rec is None or rec.started_at is None or not login:
+            log.warning("%s: not checking severity labels: posting identity or start time unknown", pr.ref)
+            return
+        scale = SCALES[repo.review.severities]
+        tally: dict[str, int] = {}
+        try:
+            poster = GitHub(self.gh.gh, env=build_env(repo.claude, repo.name, extra=extra_env))
+            for c in poster.review_comments(pr.repo, pr.number, since=int(rec.started_at)):
+                if (c.get("in_reply_to_id") or (c.get("user") or {}).get("login", "").lower() != login.lower()
+                        or _ts(c.get("created_at")) < int(rec.started_at)):
+                    continue
+                check = check_label(c.get("body") or "", scale)
+                tally[check.status] = tally.get(check.status, 0) + 1
+                if check.status == LABEL_FIXED:
+                    try:
+                        poster.edit_review_comment(pr.repo, c["id"], check.body)
+                    except proc.CommandError as exc:
+                        log.warning("%s: could not correct the label of comment %s: %s", pr.ref, c["id"], exc)
+                        tally[LABEL_FIXED] -= 1
+                        tally["not corrected"] = tally.get("not corrected", 0) + 1
+                elif check.status in (LABEL_MISSING, LABEL_UNKNOWN):
+                    where = f"{c.get('path')}:{c.get('line') or c.get('original_line')}"
+                    log.warning("%s: comment %s on %s has %s severity label", pr.ref, c["id"], where,
+                                "no" if check.status == LABEL_MISSING else "no usable")
+        except (proc.CommandError, ValueError, GitHubAppError) as exc:
+            log.warning("%s: could not check severity labels: %s", pr.ref, exc)
+            return
+        if tally:
+            log.info("%s: severity labels: %s", pr.ref, ", ".join(f"{n} {k}" for k, n in sorted(tally.items())))
 
     @staticmethod
     def save_review(output_path: Path, review: Review) -> None:

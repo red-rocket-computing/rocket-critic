@@ -1605,3 +1605,119 @@ def test_update_follows_a_moved_repository(upd):
 def test_doctor_shows_the_release_repository(upd):
     out = upd.run("doctor").output
     assert "release repository (for `update`): red-rocket-computing/rocket-critic (default)" in out
+
+
+def claude_comments(env, monkeypatch, *comments):
+    """Make the fake claude post these inline comments, as /code-review --comment would."""
+    path = env.tmp / "claude-comments.json"
+    path.write_text(json.dumps(list(comments)))
+    monkeypatch.setenv("FAKE_CLAUDE_COMMENTS", str(path))
+
+
+def test_claude_posted_labels_are_checked_and_fixed(env, monkeypatch):
+    env.write_config(review='severities = "traditional"\nfix_labels = true')
+    claude_comments(env, monkeypatch,
+                    {"body": "Low (nit): quotes\n\nUse double."},
+                    {"body": "\U0001F7E0 **High**: Wrong output"},
+                    {"body": "Wrong output on empty input"},
+                    {"body": "Important: not ours", "login": "someone-else"},
+                    {"body": "Nit: a reply", "in_reply_to_id": 1000})
+    res = env.run("review", "o/r#1")
+    assert res.exit_code == 0, res.output
+
+    data = env.reload_gh()
+    bodies = [c["body"] for c in data["comments"]]
+    assert bodies == ["\U0001F535 **Low**: quotes\n\nUse double.", "\U0001F7E0 **High**: Wrong output",
+                      "Wrong output on empty input", "Important: not ours", "Nit: a reply"]
+    # Only the one label in another form was edited, as the identity that posted it.
+    assert data["edited_comments"] == [{"id": 1000, "token": "bot-token"}]
+    assert env.state().get("o/r", 1, env.pr_sha).status == DONE
+
+
+def test_fix_labels_is_off_by_default(env, monkeypatch):
+    env.write_config()
+    claude_comments(env, monkeypatch, {"body": "Nit (optional): quotes"})
+    assert env.run("review", "o/r#1").exit_code == 0
+    data = env.reload_gh()
+    assert data["comments"][0]["body"] == "Nit (optional): quotes" and "edited_comments" not in data
+
+
+def test_old_comments_are_not_relabelled(env, monkeypatch):
+    env.comments.append({"id": 7, "path": "app.py", "line": 1, "body": "Nit: from an earlier review",
+                         "created_at": "2020-01-01T00:00:00Z", "user": {"login": "rc-bot"}})
+    env.write_gh()
+    env.write_config(review="fix_labels = true")
+    claude_comments(env, monkeypatch, {"body": "Nit: new"})
+    assert env.run("review", "o/r#1").exit_code == 0
+    data = env.reload_gh()
+    assert [c["body"] for c in data["comments"]] == ["Nit: from an earlier review", "\U0001F7E1 **Nit**: new"]
+    assert [e["id"] for e in data["edited_comments"]] == [1001]
+
+
+def test_rocket_critic_posting_does_not_touch_comments(env, monkeypatch):
+    env.write_config(review='posting = "rocket-critic"')
+    monkeypatch.setenv("FAKE_CLAUDE_FINDINGS", str(findings_file(env, BUG)))
+    assert env.run("review", "o/r#1").exit_code == 0
+    assert "edited_comments" not in env.reload_gh()
+
+
+def test_label_fixing_reuses_the_apps_token(env, app_api, monkeypatch):
+    use_app(env, app_api, monkeypatch, review="fix_labels = true")
+    claude_comments(env, monkeypatch, {"body": "Nit (optional): quotes", "login": "rocket-critic[bot]"})
+    assert env.run("watch", "--once").exit_code == 0
+    data = env.reload_gh()
+    assert data["comments"][0]["body"] == "\U0001F7E1 **Nit**: quotes"
+    assert data["edited_comments"] == [{"id": 1000, "token": "ghs_test1"}]
+    assert len(app_api.tokens_issued) == 1
+
+
+def test_category_words_and_unlabelled_comments_are_left_alone(env, monkeypatch, caplog):
+    env.write_config(review="fix_labels = true")
+    claude_comments(env, monkeypatch,
+                    {"body": "Security: this input is validated upstream"},
+                    {"body": "Note: also see the README"},
+                    {"body": "Wrong output on empty input"})
+    assert env.run("review", "o/r#1").exit_code == 0
+    data = env.reload_gh()
+    assert [c["body"] for c in data["comments"]] == ["Security: this input is validated upstream",
+                                                     "Note: also see the README", "Wrong output on empty input"]
+    assert "edited_comments" not in data
+    assert caplog.text.count("has no severity label") == 3
+
+
+def test_already_correct_label_is_not_edited(env, monkeypatch):
+    env.write_config(review="fix_labels = true")
+    claude_comments(env, monkeypatch, {"body": "\U0001F534 **Important**:\n\nWrong output."})
+    assert env.run("review", "o/r#1").exit_code == 0
+    data = env.reload_gh()
+    assert data["comments"][0]["body"] == "\U0001F534 **Important**:\n\nWrong output."
+    assert "edited_comments" not in data
+
+
+def test_failed_label_edit_does_not_fail_the_review(env, monkeypatch, caplog):
+    env.write_config(review="fix_labels = true")
+    claude_comments(env, monkeypatch, {"body": "Nit (optional): quotes"}, {"body": "Important: wrong output"})
+    monkeypatch.setenv("FAKE_GH_PATCH_ERROR", "gh: Forbidden (HTTP 403)")
+    assert env.run("review", "o/r#1").exit_code == 0
+    assert env.state().get("o/r", 1, env.pr_sha).status == DONE
+    assert "could not correct the label of comment 1000" in caplog.text
+    assert "could not correct the label of comment 1001" in caplog.text
+    assert env.reload_gh()["comments"][0]["body"] == "Nit (optional): quotes"
+
+
+def test_unreadable_comments_do_not_fail_the_review(env, monkeypatch, caplog):
+    env.write_config(review="fix_labels = true")
+    claude_comments(env, monkeypatch, {"body": "Nit (optional): quotes"})
+    monkeypatch.setenv("FAKE_GH_COMMENTS_ERROR", "gh: Bad Gateway (HTTP 502)")
+    assert env.run("review", "o/r#1").exit_code == 0
+    assert env.state().get("o/r", 1, env.pr_sha).status == DONE
+    assert "could not check severity labels" in caplog.text
+
+
+def test_label_check_only_asks_for_recent_comments(env, monkeypatch):
+    env.write_config(review="fix_labels = true")
+    claude_comments(env, monkeypatch, {"body": "Nit: new"})
+    assert env.run("review", "o/r#1").exit_code == 0
+    log = [json.loads(line) for line in Path(str(env.gh_data) + ".log").read_text().splitlines()]
+    asked = [a[-1] for a in log if a[0] == "api" and "/pulls/1/comments" in a[-1] and "since=" in a[-1]]
+    assert len(asked) == 1 and asked[0].startswith("repos/o/r/pulls/1/comments?per_page=100&since=")
