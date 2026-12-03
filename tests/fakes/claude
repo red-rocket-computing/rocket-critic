@@ -36,6 +36,20 @@ if os.environ.get("FAKE_CLAUDE_POST"):
                                            "submitted_at": stamp})
     json.dump(data, open(path, "w"))
 
+if os.environ.get("FAKE_CLAUDE_COMMENTS"):
+    # Simulate /code-review --comment posting inline comments: each one is {"body", "login"?, "path"?, "line"?, ...}.
+    import time
+    path = os.environ["FAKE_GH_DATA"]
+    data = json.load(open(path))
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    for item in json.load(open(os.environ["FAKE_CLAUDE_COMMENTS"])):
+        login = item.get("login") or data.get("logins", {}).get(os.environ.get("GH_TOKEN", ""), data.get("login"))
+        comment = {"id": 1000 + len(data.setdefault("comments", [])), "path": "app.py", "line": 1,
+                   "created_at": stamp, "commit_id": record["head"], "user": {"login": login}}
+        comment.update({k: v for k, v in item.items() if k != "login"})
+        data["comments"].append(comment)
+    json.dump(data, open(path, "w"))
+
 result = os.environ.get("FAKE_CLAUDE_RESULT")
 if result:
     print(open(result).read())

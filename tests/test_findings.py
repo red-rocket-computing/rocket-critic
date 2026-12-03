@@ -2,7 +2,8 @@ import json
 
 import pytest
 
-from rocket_critic.findings import (Finding, FindingsError, build_review, commentable_lines, extract_json,
+from rocket_critic.findings import (CODE_REVIEW, TRADITIONAL, Finding, FindingsError, build_review, check_label,
+                                    comment_body, commentable_lines, extract_json,
                                     normalize_severity, parse_findings)
 
 DIFF = """\
@@ -195,3 +196,49 @@ def test_commentable_lines_quoted_paths():
     diff = ('diff --git a/x b/x\n--- a/x\n+++ "b/dir/na\\303\\257ve \\"q\\".py"\n@@ -0,0 +1 @@\n+a\n'
             "diff --git a/y b/y\n--- a/y\n+++ b/dir/naïve.py\n@@ -0,0 +1 @@\n+b\n")
     assert commentable_lines(diff) == {'dir/na\u00efve "q".py': {1}, "dir/na\u00efve.py": {1}}
+
+
+@pytest.mark.parametrize("body, status, fixed", [
+    ("\U0001F534 **Important**: Wrong output\n\nPrint `hi`.", "ok", None),
+    ("Important: Wrong output", "fixed", "\U0001F534 **Important**: Wrong output"),
+    ("**Nit**: quotes", "fixed", "\U0001F7E1 **Nit**: quotes"),
+    ("\U0001F7E1 Nit (optional): quotes\n\nUse double.", "fixed", "\U0001F7E1 **Nit**: quotes\n\nUse double."),
+    ("NIT: quotes", "fixed", "\U0001F7E1 **Nit**: quotes"),
+    ("Pre-existing (not from this change, not blocking): Leaks a file", "fixed",
+     "\U0001F7E3 **Pre-existing**: Leaks a file"),
+    ("Important (pre-existing): Leaks a file", "fixed", "\U0001F7E3 **Pre-existing**: Leaks a file"),
+    ("Wrong output on empty input", "missing", None),
+    ("Fix: use 3 here", "missing", None),
+    ("Important config is ignored: it never loads", "missing", None),
+    ("Low-level retry: loops forever", "missing", None),
+    ("", "missing", None),
+])
+def test_check_label_code_review(body, status, fixed):
+    check = check_label(body, CODE_REVIEW)
+    assert check.status == status
+    assert check.body == (fixed if fixed is not None else body)
+
+
+@pytest.mark.parametrize("body, status, fixed", [
+    ("\U0001F7E0 **High**: Wrong output", "ok", None),
+    ("\U0001F7E1 **Medium** (pre-existing): Leaks a file", "ok", None),
+    ("Low (nit): quotes", "fixed", "\U0001F535 **Low**: quotes"),
+    ("Info: could be shorter", "fixed", "⚪ **Info**: could be shorter"),
+    ("Important: Wrong output", "fixed", "\U0001F7E0 **High**: Wrong output"),  # a synonym of the scale's level
+    ("Medium (pre-existing): Leaks a file", "fixed", "\U0001F7E1 **Medium** (pre-existing): Leaks a file"),
+    ("medium (not from this change): Leaks a file", "fixed", "\U0001F7E1 **Medium** (pre-existing): Leaks a file"),
+    ("Pre-existing: Leaks a file", "unknown", None),  # this scale needs a level as well
+    ("Leaks a file", "missing", None),
+])
+def test_check_label_traditional(body, status, fixed):
+    check = check_label(body, TRADITIONAL)
+    assert check.status == status
+    assert check.body == (fixed if fixed is not None else body)
+
+
+def test_check_label_matches_what_rocket_critic_posts():
+    for scale in (CODE_REVIEW, TRADITIONAL):
+        for key in scale.keys:
+            for old in (False, True) if scale.pre_existing_flag else (False,):
+                body = comment_body(Finding("a.py", 1, key, "Title", "Body.", pre_existing=old, scale=scale.name))
+                assert check_label(body, scale).status == "ok", body

@@ -155,6 +155,7 @@ GH_TOKEN = "${ROCKET_CRITIC_GH_TOKEN}"
 level = "medium"                   # low | medium | high | xhigh | max
 comment = true
 posting = "claude"                 # or "rocket-critic": checked severities, one review (see below)
+fix_labels = true                  # posting = "claude": rewrite severity labels in the scale's form
 guidelines = ""                    # extra review rules, a Markdown file
 
 [[repos]]
@@ -326,6 +327,25 @@ read-only. With a user token, rocket-critic also checks that nothing was posted 
 before posting, and marks the commit `attention` if something was. `review --no-comment` saves the
 checked review (`WORKDIR/runs/OWNER/REPO/N/SHA.review.json`, and the run's `.md` output) without posting
 it.
+
+### Checking labels when Claude posts (`posting = "claude"`)
+
+With `posting = "claude"`, `/code-review` writes its own comments, so rocket-critic can't make them carry a
+severity. After a successful review (`fix_labels = true`, the default) it therefore reads back the inline
+comments the posting identity left since the review started (never replies, other people's comments or
+earlier reviews) and checks the label at the start of each:
+
+- A label in another form is rewritten in the chosen scale's form with the PATCH comment API:
+  `Important: …`, `Nit (optional): …`, `Low (nit): …` and `Pre-existing (not from this change): …` become
+  `🔴 **Important**: …`, `🟡 **Nit**: …` and so on. A name that is a synonym in the scale is mapped to its
+  level (`Important` becomes `🟠 **High**` on the traditional scale); "pre-existing" in the text sets the
+  pre-existing flag, or the Pre-existing level on the code-review scale.
+- A comment with **no label**, or only "Pre-existing" on the traditional scale (which also needs a level),
+  is left alone and logged as a warning: its severity can't be guessed. Use `posting = "rocket-critic"`
+  when every comment must carry one.
+
+Comments below `min_severity` are not removed in this mode. A failure to read or edit comments is logged and
+never fails the review. `fix_labels = false` turns the check off.
 
 ### Working directory
 

@@ -132,12 +132,65 @@ class Finding:
 
     @property
     def label(self) -> str:
-        lvl = SCALES[self.scale].level(self.severity)
-        return f"{lvl.marker} **{lvl.name}**" + (" (pre-existing)" if self.pre_existing else "")
+        return make_label(SCALES[self.scale], self.severity, self.pre_existing)
 
     def where(self) -> str:
         lines = f"{self.start_line}-{self.line}" if self.start_line else str(self.line)
         return f"`{self.path}:{lines}`"
+
+
+def make_label(scale: Scale, key: str, pre_existing: bool = False) -> str:
+    """The label rocket-critic puts in front of a finding: "🟡 **Medium** (pre-existing)"."""
+    lvl = scale.level(key)
+    return f"{lvl.marker} **{lvl.name}**" + (" (pre-existing)" if pre_existing else "")
+
+
+# The first line of a comment up to its first colon, which is where a severity label ends.
+_LABEL_HEAD = re.compile(r"^\s*(?P<head>[^:\n]{1,80}?)\s*:[ \t]*(?P<rest>.*)$", re.S)
+# What is left of that once markers and bold are gone: a name and an optional note in brackets.
+_NAME_NOTE = re.compile(r"^(?P<name>[a-z][a-z \-]*?)\s*(?:\((?P<note>[^()]*)\))?$", re.I)
+_MARKER_CHARS = re.compile("[*`\uFE0F" + "".join(_MARKERS) + "]")
+_PRE_EXISTING_NOTE = re.compile(r"pre[\s-]?existing|not (?:from|introduced by) this (?:change|pr|pull request)", re.I)
+
+# check_label() results
+LABEL_OK = "ok"  # already in rocket-critic's form
+LABEL_FIXED = "fixed"  # a label in some other form, rewritten
+LABEL_MISSING = "missing"  # no severity label at all
+LABEL_UNKNOWN = "unknown"  # pre-existing, but this scale also needs a level that the comment does not give
+
+
+@dataclass(frozen=True)
+class LabelCheck:
+    status: str
+    body: str  # what the comment should say; the comment's own text unless fixed
+
+
+def check_label(body: str, scale: Scale = CODE_REVIEW) -> LabelCheck:
+    """Check the severity label at the start of a comment claude posted, and put it in rocket-critic's form.
+
+    Recognises the label in other forms ("Important: ...", "Nit (optional): ...", "Low (nit): ...",
+    "**High**: ...", "Pre-existing (not from this change, not blocking): ...") and rewrites it as the
+    marker and bold name of ``scale`` ("🟡 **Medium**: ..."). A name that is not a level of the scale, or
+    only a colon in ordinary text ("Fix: ..."), is not a label, so the comment is reported missing one and
+    left alone: its severity can't be guessed.
+    """
+    m = _LABEL_HEAD.match(body)
+    parsed = _NAME_NOTE.match(" ".join(_MARKER_CHARS.sub(" ", m["head"]).split())) if m else None
+    if not m or not parsed:
+        return LabelCheck(LABEL_MISSING, body)
+    name, note = parsed["name"].strip(), parsed["note"] or ""
+    key = scale.normalize(name)
+    old = bool(_PRE_EXISTING_NOTE.search(note)) or CODE_REVIEW.normalize(name) == "pre-existing"
+    if key is None and not old:
+        return LabelCheck(LABEL_MISSING, body)
+    if scale.pre_existing_flag:
+        if key is None:
+            return LabelCheck(LABEL_UNKNOWN, body)
+    elif old:
+        key, old = "pre-existing", False
+    label = make_label(scale, key, old)
+    fixed = f"{label}: {m['rest']}" if m["rest"] else f"{label}:"
+    return LabelCheck(LABEL_OK if fixed == body else LABEL_FIXED, fixed)
 
 
 def normalize_severity(value: Any, scale: Scale = CODE_REVIEW) -> str | None:

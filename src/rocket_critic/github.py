@@ -150,6 +150,15 @@ class GitHub:
                 thread.replies.append(((c.get("user") or {}).get("login") or "", c.get("body") or ""))
         return list(threads.values())
 
+    def review_comments(self, repo: str, number: int) -> list[dict[str, Any]]:
+        """The raw inline review comments (and replies) on the PR, oldest first."""
+        return self._paginate(f"repos/{repo}/pulls/{number}/comments?per_page=100")
+
+    def edit_review_comment(self, repo: str, comment_id: int, body: str) -> None:
+        """Replace the text of an inline review comment."""
+        self._run("api", "--method", "PATCH", f"repos/{repo}/pulls/comments/{comment_id}", "--input", "-",
+                  input=json.dumps({"body": body}))
+
     def requested_at(self, repo: str, number: int, reviewers: list[str] = (), labels: list[str] = ()) -> int | None:
         """When a review was last asked for, from the PR timeline: a review request to any of
         ``reviewers`` (users or teams) or any of ``labels`` being added.
