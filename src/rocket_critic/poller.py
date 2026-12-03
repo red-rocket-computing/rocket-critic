@@ -260,7 +260,7 @@ class Critic:
         tally: dict[str, int] = {}
         try:
             poster = GitHub(self.gh.gh, env=build_env(repo.claude, repo.name, extra=extra_env))
-            for c in poster.review_comments(pr.repo, pr.number):
+            for c in poster.review_comments(pr.repo, pr.number, since=int(rec.started_at)):
                 if (c.get("in_reply_to_id") or (c.get("user") or {}).get("login", "").lower() != login.lower()
                         or _ts(c.get("created_at")) < int(rec.started_at)):
                     continue

@@ -211,6 +211,15 @@ def test_commentable_lines_quoted_paths():
     ("Fix: use 3 here", "missing", None),
     ("Important config is ignored: it never loads", "missing", None),
     ("Low-level retry: loops forever", "missing", None),
+    ("Security: this input is validated upstream", "missing", None),  # a category, not a severity
+    ("Bug: off by one", "missing", None),
+    ("Suggestion: use y", "missing", None),
+    ("Note: also see the README", "missing", None),
+    ("Question: why is this needed?", "missing", None),
+    ("Style: prefer double quotes", "missing", None),
+    ("Minor: quotes", "fixed", "\U0001F7E1 **Nit**: quotes"),
+    ("\U0001F534 **Important**:\n\nPrint `hi`.", "ok", None),  # the text starts on the next line
+    ("**Important**:\n\nPrint `hi`.", "fixed", "\U0001F534 **Important**:\n\nPrint `hi`."),
     ("", "missing", None),
 ])
 def test_check_label_code_review(body, status, fixed):
@@ -229,6 +238,8 @@ def test_check_label_code_review(body, status, fixed):
     ("medium (not from this change): Leaks a file", "fixed", "\U0001F7E1 **Medium** (pre-existing): Leaks a file"),
     ("Pre-existing: Leaks a file", "unknown", None),  # this scale needs a level as well
     ("Leaks a file", "missing", None),
+    ("Warning: may be null", "missing", None),
+    ("Error: wrong output", "missing", None),
 ])
 def test_check_label_traditional(body, status, fixed):
     check = check_label(body, TRADITIONAL)

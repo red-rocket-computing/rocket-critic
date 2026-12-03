@@ -150,9 +150,13 @@ class GitHub:
                 thread.replies.append(((c.get("user") or {}).get("login") or "", c.get("body") or ""))
         return list(threads.values())
 
-    def review_comments(self, repo: str, number: int) -> list[dict[str, Any]]:
-        """The raw inline review comments (and replies) on the PR, oldest first."""
-        return self._paginate(f"repos/{repo}/pulls/{number}/comments?per_page=100")
+    def review_comments(self, repo: str, number: int, since: float | None = None) -> list[dict[str, Any]]:
+        """The raw inline review comments (and replies) on the PR, oldest first, updated at or after
+        ``since`` (seconds since the epoch) when given."""
+        query = "per_page=100"
+        if since is not None:
+            query += "&since=" + datetime.fromtimestamp(since, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return self._paginate(f"repos/{repo}/pulls/{number}/comments?{query}")
 
     def edit_review_comment(self, repo: str, comment_id: int, body: str) -> None:
         """Replace the text of an inline review comment."""

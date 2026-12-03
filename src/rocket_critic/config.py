@@ -124,7 +124,7 @@ class ReviewConfig:
     # claude write its findings to a file, checks each one's severity and posts them itself.
     posting: str = "claude"
     severities: str = "code-review"  # severity scale: "code-review" or "traditional"
-    fix_labels: bool = True  # posting = "claude": check the severity labels claude wrote and correct their form
+    fix_labels: bool = False  # posting = "claude": check the severity labels claude wrote and correct their form
     min_severity: str = ""  # leave out findings less severe than this level ("" = post all)
     review_md: bool = True  # follow REVIEW.md from the repo's default branch
     guidelines: str = ""  # a Markdown file of extra review rules

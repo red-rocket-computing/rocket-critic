@@ -147,6 +147,15 @@ def make_label(scale: Scale, key: str, pre_existing: bool = False) -> str:
 
 # The first line of a comment up to its first colon, which is where a severity label ends.
 _LABEL_HEAD = re.compile(r"^\s*(?P<head>[^:\n]{1,80}?)\s*:[ \t]*(?P<rest>.*)$", re.S)
+# Words that only ever name a severity. A comment's first word before a colon is often a category or plain
+# prose ("Security: ...", "Bug: ...", "Note: ...", "Question: ..."), which the scales list as synonyms
+# for a model's `severity` field but which is not a label: only these, and the scale's own level names,
+# count as one here.
+_LABEL_WORDS = frozenset({
+    "critical", "blocker", "blocking", "severe", "showstopper", "major", "important", "high", "medium",
+    "moderate", "low", "minor", "nit", "nitpick", "trivial", "cosmetic", "informational",
+})
+_PRE_EXISTING_NAMES = frozenset({"pre-existing", "pre existing", "preexisting"})
 # What is left of that once markers and bold are gone: a name and an optional note in brackets.
 _NAME_NOTE = re.compile(r"^(?P<name>[a-z][a-z \-]*?)\s*(?:\((?P<note>[^()]*)\))?$", re.I)
 _MARKER_CHARS = re.compile("[*`\uFE0F" + "".join(_MARKERS) + "]")
@@ -179,8 +188,11 @@ def check_label(body: str, scale: Scale = CODE_REVIEW) -> LabelCheck:
     if not m or not parsed:
         return LabelCheck(LABEL_MISSING, body)
     name, note = parsed["name"].strip(), parsed["note"] or ""
-    key = scale.normalize(name)
-    old = bool(_PRE_EXISTING_NOTE.search(note)) or CODE_REVIEW.normalize(name) == "pre-existing"
+    word = " ".join(name.lower().split())
+    names = {lvl.key for sc in SCALES.values() for lvl in sc.levels} | {lvl.name.lower() for sc in SCALES.values()
+                                                                        for lvl in sc.levels}
+    key = scale.normalize(name) if word in _LABEL_WORDS or word in names else None
+    old = bool(_PRE_EXISTING_NOTE.search(note)) or word in _PRE_EXISTING_NAMES
     if key is None and not old:
         return LabelCheck(LABEL_MISSING, body)
     if scale.pre_existing_flag:
@@ -189,7 +201,9 @@ def check_label(body: str, scale: Scale = CODE_REVIEW) -> LabelCheck:
     elif old:
         key, old = "pre-existing", False
     label = make_label(scale, key, old)
-    fixed = f"{label}: {m['rest']}" if m["rest"] else f"{label}:"
+    rest = m["rest"]
+    # Keep the line break after the colon when the text starts on the next line
+    fixed = f"{label}:" + ("" if not rest or rest[0] in "\r\n" else " ") + rest
     return LabelCheck(LABEL_OK if fixed == body else LABEL_FIXED, fixed)
 
 
